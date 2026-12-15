@@ -18,6 +18,7 @@ using Windows.UI.Popups;
 using Windows.UI.Text;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Input;
 using Windows.UI.Xaml.Media;
 
 namespace MetroWorkspaceW10M
@@ -39,11 +40,13 @@ namespace MetroWorkspaceW10M
         private DispatcherTimer _autoSyncTimer;
         private readonly List<string> _diagLog = new List<string>();
 
-        // OneDrive navigation stack
+        // Drive navigation stack (Google Drive & OneDrive)
         private readonly Stack<string> _driveFolderIds = new Stack<string>();
         private readonly Stack<string> _driveFolderNames = new Stack<string>();
         private string _currentDriveFolderId = string.Empty;
-        private string _currentDrivePath = "ONEDRIVE / ROOT";
+        private string _currentDrivePath = "DRIVE / ROOT";
+        private bool _calShowAllTime = false;
+        private bool _hideDoneTasks = false;
 
         private static readonly string[] Folders = new string[] { "INBOX", "SENT", "STARRED", "DRAFTS", "TRASH", "ALL" };
 
@@ -61,7 +64,7 @@ namespace MetroWorkspaceW10M
             {
                 _storage.Data.Settings.AccentHex = "#00ABA9";
             }
-            Log("[INIT] Metro Workspace v0.0.7.0 (Attachments + Drafts + Archive + Live Tiles) ready.");
+            Log("[INIT] Metro Workspace v0.0.8.0 (Universal Swipe + Google Drive & Notes + Full 6-Hub Controls) ready.");
             ApplyTheme();
             PopulateSettingsUi();
             RebuildAccountFilters();
@@ -127,6 +130,53 @@ namespace MetroWorkspaceW10M
             {
                 StatusBannerText.Text = text;
                 StatusBanner.Visibility = Visibility.Visible;
+            }
+        }
+
+        private void AttachSwipeGesture(FrameworkElement row, Action onSwipeRight, Action onSwipeLeft)
+        {
+            if (row == null) return;
+            TranslateTransform tt = new TranslateTransform();
+            row.RenderTransform = tt;
+            row.ManipulationMode = ManipulationModes.TranslateX | ManipulationModes.TranslateRailsX | ManipulationModes.System;
+            row.ManipulationDelta += delegate (object sender, ManipulationDeltaRoutedEventArgs e)
+            {
+                double x = e.Cumulative.Translation.X;
+                double y = e.Cumulative.Translation.Y;
+                if (Math.Abs(x) > Math.Abs(y) && Math.Abs(x) > 12)
+                {
+                    if (x > 120) x = 120;
+                    if (x < -120) x = -120;
+                    tt.X = x;
+                }
+            };
+            row.ManipulationCompleted += delegate (object sender, ManipulationCompletedRoutedEventArgs e)
+            {
+                double dx = tt.X;
+                tt.X = 0;
+                if (dx > 65 && onSwipeRight != null)
+                {
+                    onSwipeRight();
+                }
+                else if (dx < -65 && onSwipeLeft != null)
+                {
+                    onSwipeLeft();
+                }
+            };
+        }
+
+        private void CopyTextToClipboard(string text, string statusMsg)
+        {
+            try
+            {
+                DataPackage dp = new DataPackage();
+                dp.SetText(text ?? string.Empty);
+                Clipboard.SetContent(dp);
+                ShowStatus(statusMsg, false);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Clipboard error: " + ex.Message, false);
             }
         }
 
@@ -263,6 +313,16 @@ namespace MetroWorkspaceW10M
                             List<TaskItem> tk = await _google.FetchTasksAsync(acc, s.GoogleClientId, s.GoogleClientSecret);
                             freshTasks.AddRange(tk);
                             Log("[OK] Google Tasks (" + acc.Email + "): " + tk.Count + " tasks.");
+                        }
+                        if (string.IsNullOrWhiteSpace(searchQuery))
+                        {
+                            List<OneDriveItem> dr = await _google.FetchDriveItemsAsync(acc, s.GoogleClientId, s.GoogleClientSecret, _currentDriveFolderId, string.Empty);
+                            freshDrive.AddRange(dr);
+                            Log("[OK] Google Drive (" + acc.Email + "): " + dr.Count + " items.");
+
+                            List<NoteItem> nt = await _google.FetchGoogleNotesAsync(acc, s.GoogleClientId, s.GoogleClientSecret);
+                            freshNotes.AddRange(nt);
+                            Log("[OK] Google Notes (" + acc.Email + "): " + nt.Count + " notes.");
                         }
                     }
                     else if (acc.Provider == "MicrosoftGraph")
@@ -637,12 +697,91 @@ namespace MetroWorkspaceW10M
 
                 tapBtn.Content = content;
                 MailMessageItem captured = msg;
-                tapBtn.Click += async delegate { await OpenReaderAsync(captured); };
+                tapBtn.Click += async delegate
+                {
+                    if (_selectedFolder == "DRAFTS" || captured.Folder == "DRAFTS")
+                    {
+                        OpenCompose(captured.To ?? string.Empty, captured.Cc ?? string.Empty, captured.Subject ?? string.Empty, captured.BodyText ?? string.Empty);
+                    }
+                    else
+                    {
+                        await OpenReaderAsync(captured);
+                    }
+                };
 
                 g.Children.Add(tapBtn);
                 rowBorder.Child = g;
+                AttachSwipeGesture(
+                    rowBorder,
+                    async delegate { await DeleteMailItemAsync(captured); },
+                    async delegate { await ToggleMailReadItemAsync(captured); }
+                );
                 MailListPanel.Children.Add(rowBorder);
             }
+        }
+
+        private async Task DeleteMailItemAsync(MailMessageItem msg)
+        {
+            if (msg == null) return;
+            if (_storage.Data.Settings.ConfirmBeforeDelete)
+            {
+                MessageDialog dlg = new MessageDialog("Move this email to Trash?", "Delete Message");
+                dlg.Commands.Add(new UICommand("Delete"));
+                dlg.Commands.Add(new UICommand("Cancel"));
+                IUICommand res = await dlg.ShowAsync();
+                if (res == null || res.Label != "Delete") return;
+            }
+            AccountConfig acc = FindAccount(msg.AccountId);
+            if (acc != null)
+            {
+                if (acc.Provider == "GoogleOAuth")
+                    await _google.TrashMessageAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, msg.Uid);
+                else if (acc.Provider == "MicrosoftGraph")
+                    await _msGraph.DeleteMessageAsync(acc, _storage.Data.Settings.MicrosoftClientId, msg.Uid);
+            }
+            _storage.Data.Messages.Remove(msg);
+            if (_currentMessage == msg)
+            {
+                _currentMessage = null;
+                ReaderOverlay.Visibility = Visibility.Collapsed;
+            }
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderMailList();
+            ShowStatus("Message moved to Trash.", false);
+        }
+
+        private async Task ToggleMailReadItemAsync(MailMessageItem msg)
+        {
+            if (msg == null) return;
+            msg.IsRead = !msg.IsRead;
+            await UpdateRemoteMessageFlagsAsync(msg, msg.IsRead, null);
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderMailList();
+            ShowStatus(msg.IsRead ? "Marked as read." : "Marked as unread.", false);
+        }
+
+        private async void MarkAllReadBtn_Click(object sender, RoutedEventArgs e)
+        {
+            List<MailMessageItem> unread = _storage.Data.Messages
+                .Where(m => !m.IsRead && (_selectedAccountId == "ALL" || m.AccountId == _selectedAccountId))
+                .ToList();
+            if (unread.Count == 0)
+            {
+                ShowStatus("All visible messages are already read.", false);
+                return;
+            }
+            ShowStatus("Marking " + unread.Count + " messages as read...", true);
+            for (int i = 0; i < unread.Count; i++)
+            {
+                unread[i].IsRead = true;
+                await UpdateRemoteMessageFlagsAsync(unread[i], true, null);
+            }
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderMailList();
+            ShowStatus("Marked " + unread.Count + " messages as read.", false);
         }
 
         private async Task OpenReaderAsync(MailMessageItem msg)
@@ -1156,6 +1295,81 @@ namespace MetroWorkspaceW10M
         // ==================== PEOPLE HUB ====================
         private void PeopleSearchBox_TextChanged(object sender, TextChangedEventArgs e) { RenderPeopleList(); }
 
+        private void ToggleNewContactBtn_Click(object sender, RoutedEventArgs e)
+        {
+            NewContactForm.Visibility = (NewContactForm.Visibility == Visibility.Visible) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private async void SaveContactBtn_Click(object sender, RoutedEventArgs e)
+        {
+            string name = (ContactNameBox.Text ?? string.Empty).Trim();
+            string email = (ContactEmailBox.Text ?? string.Empty).Trim();
+            string phone = (ContactPhoneBox.Text ?? string.Empty).Trim();
+            string company = (ContactCompanyBox.Text ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                ShowStatus("Enter a contact name.", false);
+                return;
+            }
+            AccountConfig gAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
+            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+            string err = string.Empty;
+            if (gAcc != null)
+            {
+                ShowStatus("Saving contact to Google Contacts...", true);
+                err = await _google.CreateContactAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, name, email, phone, company);
+            }
+            else if (msAcc != null)
+            {
+                ShowStatus("Saving contact to Outlook People...", true);
+                err = await _msGraph.CreateContactAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, name, email, phone, company);
+            }
+            else
+            {
+                _storage.Data.Contacts.Insert(0, new ContactItem { Id = Guid.NewGuid().ToString("N"), DisplayName = name, Email = email, Phone = phone, Source = "Local" });
+                await _storage.SaveAsync();
+            }
+
+            if (string.IsNullOrEmpty(err))
+            {
+                ContactNameBox.Text = string.Empty;
+                ContactEmailBox.Text = string.Empty;
+                ContactPhoneBox.Text = string.Empty;
+                ContactCompanyBox.Text = string.Empty;
+                NewContactForm.Visibility = Visibility.Collapsed;
+                if (gAcc != null || msAcc != null) await SyncAllAsync(false);
+                else RenderPeopleList();
+                ShowStatus("Contact saved.", false);
+            }
+            else
+            {
+                ShowStatus(err, false);
+            }
+        }
+
+        private async Task DeleteContactItemAsync(ContactItem c)
+        {
+            if (c == null) return;
+            if (_storage.Data.Settings.ConfirmBeforeDelete)
+            {
+                MessageDialog dlg = new MessageDialog("Delete contact '" + c.DisplayName + "'?", "Delete Contact");
+                dlg.Commands.Add(new UICommand("Delete"));
+                dlg.Commands.Add(new UICommand("Cancel"));
+                IUICommand res = await dlg.ShowAsync();
+                if (res == null || res.Label != "Delete") return;
+            }
+            AccountConfig acc = FindAccount(c.AccountId);
+            if (acc != null && acc.Provider == "GoogleOAuth")
+                await _google.DeleteContactAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, c.Id);
+            else if (acc != null && acc.Provider == "MicrosoftGraph")
+                await _msGraph.DeleteContactAsync(acc, _storage.Data.Settings.MicrosoftClientId, c.Id);
+            _storage.Data.Contacts.Remove(c);
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderPeopleList();
+            ShowStatus("Contact deleted.", false);
+        }
+
         private void RenderPeopleList()
         {
             PeopleListPanel.Children.Clear();
@@ -1242,6 +1456,26 @@ namespace MetroWorkspaceW10M
                 g.Children.Add(acts);
 
                 row.Child = g;
+                ContactItem capContact = c;
+                AttachSwipeGesture(
+                    row,
+                    async delegate { await DeleteContactItemAsync(capContact); },
+                    async delegate
+                    {
+                        if (!string.IsNullOrWhiteSpace(capContact.Email))
+                        {
+                            OpenCompose(capContact.Email, string.Empty, string.Empty, string.Empty);
+                        }
+                        else if (!string.IsNullOrWhiteSpace(capContact.Phone))
+                        {
+                            try { await Launcher.LaunchUriAsync(new Uri("tel:" + capContact.Phone)); } catch { }
+                        }
+                        else
+                        {
+                            ShowStatus("No email or phone on this contact.", false);
+                        }
+                    }
+                );
                 PeopleListPanel.Children.Add(row);
             }
         }
@@ -1260,6 +1494,13 @@ namespace MetroWorkspaceW10M
         }
 
         // ==================== CALENDAR HUB ====================
+        private void CalRangeToggleBtn_Click(object sender, RoutedEventArgs e)
+        {
+            _calShowAllTime = !_calShowAllTime;
+            CalRangeToggleBtn.Content = _calShowAllTime ? "ALL TIME" : "UPCOMING";
+            RenderCalendarList();
+        }
+
         private void ToggleNewEventBtn_Click(object sender, RoutedEventArgs e)
         {
             NewEventForm.Visibility = (NewEventForm.Visibility == Visibility.Visible) ? Visibility.Collapsed : Visibility.Visible;
@@ -1286,23 +1527,31 @@ namespace MetroWorkspaceW10M
             {
                 dt = DateTime.Now.AddHours(1);
             }
+            int durMins = 60;
+            int parsedDur;
+            if (int.TryParse((EventDurationBox.Text ?? string.Empty).Trim(), out parsedDur) && parsedDur > 0)
+            {
+                durMins = parsedDur;
+            }
+            bool allDay = EventAllDayCheck.IsChecked == true;
 
             string err = string.Empty;
             if (gAcc != null)
             {
                 ShowStatus("Creating event in Google Calendar...", true);
-                err = await _google.CreateCalendarEventAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, EventTitleBox.Text.Trim(), dt, 60, EventLocationBox.Text.Trim());
+                err = await _google.CreateCalendarEventAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, EventTitleBox.Text.Trim(), dt, durMins, EventLocationBox.Text.Trim(), allDay);
             }
             else if (msAcc != null)
             {
                 ShowStatus("Creating event in Outlook Calendar...", true);
-                err = await _msGraph.CreateCalendarEventAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, EventTitleBox.Text.Trim(), dt, 60, EventLocationBox.Text.Trim());
+                err = await _msGraph.CreateCalendarEventAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, EventTitleBox.Text.Trim(), dt, durMins, EventLocationBox.Text.Trim(), allDay);
             }
 
             if (string.IsNullOrEmpty(err))
             {
                 EventTitleBox.Text = string.Empty;
                 EventLocationBox.Text = string.Empty;
+                EventAllDayCheck.IsChecked = false;
                 NewEventForm.Visibility = Visibility.Collapsed;
                 await SyncAllAsync(true);
             }
@@ -1312,14 +1561,43 @@ namespace MetroWorkspaceW10M
             }
         }
 
+        private async Task DeleteCalendarEventAsync(CalendarEventItem capEv)
+        {
+            if (capEv == null) return;
+            if (_storage.Data.Settings.ConfirmBeforeDelete)
+            {
+                MessageDialog dlg = new MessageDialog("Delete event '" + capEv.Title + "'?", "Delete Event");
+                dlg.Commands.Add(new UICommand("Delete"));
+                dlg.Commands.Add(new UICommand("Cancel"));
+                IUICommand res = await dlg.ShowAsync();
+                if (res == null || res.Label != "Delete") return;
+            }
+            AccountConfig evAcc = FindAccount(capEv.AccountId);
+            if (evAcc != null && evAcc.Provider == "GoogleOAuth")
+                await _google.DeleteCalendarEventAsync(evAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, capEv.Id);
+            else if (evAcc != null && evAcc.Provider == "MicrosoftGraph")
+                await _msGraph.DeleteCalendarEventAsync(evAcc, _storage.Data.Settings.MicrosoftClientId, capEv.Id);
+            _storage.Data.Events.Remove(capEv);
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderCalendarList();
+            ShowStatus("Event deleted.", false);
+        }
+
         private void RenderCalendarList()
         {
             CalendarListPanel.Children.Clear();
-            if (_storage.Data.Events.Count == 0)
+            CalendarHeaderDate.Text = DateTime.Now.ToString("dddd, MMM d").ToUpperInvariant();
+            long cutoffTicks = DateTime.UtcNow.AddHours(-6).Ticks;
+            List<CalendarEventItem> list = _calShowAllTime
+                ? _storage.Data.Events.ToList()
+                : _storage.Data.Events.Where(ev => ev.StartUtcTicks == 0 || ev.StartUtcTicks >= cutoffTicks).ToList();
+
+            if (list.Count == 0)
             {
                 CalendarListPanel.Children.Add(new TextBlock
                 {
-                    Text = "No upcoming events in the next 30 days. Sync Google or Outlook to load your agenda.",
+                    Text = _calShowAllTime ? "No events synced. Sync Google or Outlook to load your agenda." : "No upcoming events. Tap UPCOMING to switch to ALL TIME or sync.",
                     FontSize = 13,
                     Foreground = _palette.TextSecondaryBrush,
                     Margin = new Thickness(2, 16, 2, 0),
@@ -1328,9 +1606,9 @@ namespace MetroWorkspaceW10M
                 return;
             }
 
-            for (int i = 0; i < _storage.Data.Events.Count; i++)
+            for (int i = 0; i < list.Count; i++)
             {
-                CalendarEventItem ev = _storage.Data.Events[i];
+                CalendarEventItem ev = list[i];
                 Color c = ThemeService.ParseHex(ev.ColorHex, _palette.AccentColor);
                 DateTime localDt = ev.StartUtcTicks > 0 ? new DateTime(ev.StartUtcTicks, DateTimeKind.Utc).ToLocalTime() : DateTime.Now;
 
@@ -1381,41 +1659,36 @@ namespace MetroWorkspaceW10M
                     Margin = new Thickness(6, 0, 0, 0)
                 };
                 CalendarEventItem capEv = ev;
-                delEvBtn.Click += async delegate
-                {
-                    if (_storage.Data.Settings.ConfirmBeforeDelete)
-                    {
-                        MessageDialog dlg = new MessageDialog("Delete event '" + capEv.Title + "'?", "Delete Event");
-                        dlg.Commands.Add(new UICommand("Delete"));
-                        dlg.Commands.Add(new UICommand("Cancel"));
-                        IUICommand res = await dlg.ShowAsync();
-                        if (res == null || res.Label != "Delete") return;
-                    }
-                    AccountConfig evAcc = FindAccount(capEv.AccountId);
-                    if (evAcc != null && evAcc.Provider == "GoogleOAuth")
-                        await _google.DeleteCalendarEventAsync(evAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, capEv.Id);
-                    else if (evAcc != null && evAcc.Provider == "MicrosoftGraph")
-                        await _msGraph.DeleteCalendarEventAsync(evAcc, _storage.Data.Settings.MicrosoftClientId, capEv.Id);
-                    _storage.Data.Events.Remove(capEv);
-                    await _storage.SaveAsync();
-                    UpdateLiveTiles();
-                    RenderCalendarList();
-                    ShowStatus("Event deleted.", false);
-                };
+                delEvBtn.Click += async delegate { await DeleteCalendarEventAsync(capEv); };
                 Grid.SetColumn(delEvBtn, 2);
                 g.Children.Add(delEvBtn);
 
                 row.Child = g;
+                string copyEvText = capEv.Title + "\n" + when + (string.IsNullOrWhiteSpace(capEv.Location) ? string.Empty : ("\n" + capEv.Location));
+                AttachSwipeGesture(
+                    row,
+                    async delegate { await DeleteCalendarEventAsync(capEv); },
+                    delegate { CopyTextToClipboard(copyEvText, "Event details copied to clipboard."); }
+                );
                 CalendarListPanel.Children.Add(row);
             }
         }
 
         // ==================== TASKS HUB (GOOGLE TASKS + MICROSOFT TO DO) ====================
+        private void HideDoneTasksBtn_Click(object sender, RoutedEventArgs e)
+        {
+            _hideDoneTasks = !_hideDoneTasks;
+            HideDoneTasksBtn.Content = _hideDoneTasks ? "SHOW DONE" : "HIDE DONE";
+            RenderTasksList();
+        }
+
         private async void AddTaskBtn_Click(object sender, RoutedEventArgs e)
         {
             string title = (NewTaskBox.Text ?? string.Empty).Trim();
+            string due = (NewTaskDueBox.Text ?? string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(title)) return;
             NewTaskBox.Text = string.Empty;
+            NewTaskDueBox.Text = string.Empty;
 
             AccountConfig gAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
             AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
@@ -1423,7 +1696,7 @@ namespace MetroWorkspaceW10M
             if (gAcc != null)
             {
                 ShowStatus("Saving task to Google Tasks...", true);
-                string err = await _google.AddTaskAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, title, string.Empty);
+                string err = await _google.AddTaskAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, title, string.Empty, due);
                 if (string.IsNullOrEmpty(err))
                 {
                     await SyncAllAsync(false);
@@ -1434,7 +1707,7 @@ namespace MetroWorkspaceW10M
             else if (msAcc != null)
             {
                 ShowStatus("Saving task to Microsoft To Do...", true);
-                string err = await _msGraph.AddTodoTaskAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, title);
+                string err = await _msGraph.AddTodoTaskAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, title, due);
                 if (string.IsNullOrEmpty(err))
                 {
                     await SyncAllAsync(false);
@@ -1444,21 +1717,59 @@ namespace MetroWorkspaceW10M
             }
             else
             {
-                _storage.Data.Tasks.Insert(0, new TaskItem { Id = Guid.NewGuid().ToString("N"), Title = title, Source = "Local" });
+                _storage.Data.Tasks.Insert(0, new TaskItem { Id = Guid.NewGuid().ToString("N"), Title = title, DueText = due, Source = "Local" });
                 await _storage.SaveAsync();
                 UpdateLiveTiles();
                 RenderTasksList();
             }
         }
 
+        private async Task ToggleTaskItemAsync(TaskItem captured, bool newState)
+        {
+            if (captured == null) return;
+            captured.IsCompleted = newState;
+            AccountConfig acc = FindAccount(captured.AccountId);
+            if (acc != null && acc.Provider == "GoogleOAuth")
+            {
+                await _google.ToggleTaskCompleteAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, captured);
+            }
+            else if (acc != null && acc.Provider == "MicrosoftGraph")
+            {
+                await _msGraph.ToggleTodoTaskAsync(acc, _storage.Data.Settings.MicrosoftClientId, captured);
+            }
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderTasksList();
+            ShowStatus(captured.IsCompleted ? "Task completed." : "Task reopened.", false);
+        }
+
+        private async Task DeleteTaskItemAsync(TaskItem captured)
+        {
+            if (captured == null) return;
+            AccountConfig tkAcc = FindAccount(captured.AccountId);
+            if (tkAcc != null && tkAcc.Provider == "GoogleOAuth")
+                await _google.DeleteTaskAsync(tkAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, captured);
+            else if (tkAcc != null && tkAcc.Provider == "MicrosoftGraph")
+                await _msGraph.DeleteTodoTaskAsync(tkAcc, _storage.Data.Settings.MicrosoftClientId, captured);
+            _storage.Data.Tasks.Remove(captured);
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderTasksList();
+            ShowStatus("Task deleted.", false);
+        }
+
         private void RenderTasksList()
         {
             TasksListPanel.Children.Clear();
-            if (_storage.Data.Tasks.Count == 0)
+            List<TaskItem> list = _hideDoneTasks
+                ? _storage.Data.Tasks.Where(t => !t.IsCompleted).ToList()
+                : _storage.Data.Tasks.ToList();
+
+            if (list.Count == 0)
             {
                 TasksListPanel.Children.Add(new TextBlock
                 {
-                    Text = "No tasks yet. Type a task above or sync Google Tasks / Microsoft To Do.",
+                    Text = _hideDoneTasks ? "All tasks completed! Tap SHOW DONE to view them." : "No tasks yet. Type a task above or sync Google Tasks / Microsoft To Do.",
                     FontSize = 13,
                     Foreground = _palette.TextSecondaryBrush,
                     Margin = new Thickness(2, 16, 2, 0),
@@ -1467,9 +1778,9 @@ namespace MetroWorkspaceW10M
                 return;
             }
 
-            for (int i = 0; i < _storage.Data.Tasks.Count; i++)
+            for (int i = 0; i < list.Count; i++)
             {
-                TaskItem tk = _storage.Data.Tasks[i];
+                TaskItem tk = list[i];
                 Border row = new Border
                 {
                     Background = _palette.BackgroundBrush,
@@ -1527,39 +1838,63 @@ namespace MetroWorkspaceW10M
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(6, 0, 0, 0)
                 };
-                delTkBtn.Click += async delegate
-                {
-                    AccountConfig tkAcc = FindAccount(captured.AccountId);
-                    if (tkAcc != null && tkAcc.Provider == "GoogleOAuth")
-                        await _google.DeleteTaskAsync(tkAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, captured);
-                    else if (tkAcc != null && tkAcc.Provider == "MicrosoftGraph")
-                        await _msGraph.DeleteTodoTaskAsync(tkAcc, _storage.Data.Settings.MicrosoftClientId, captured);
-                    _storage.Data.Tasks.Remove(captured);
-                    await _storage.SaveAsync();
-                    UpdateLiveTiles();
-                    RenderTasksList();
-                    ShowStatus("Task deleted.", false);
-                };
+                delTkBtn.Click += async delegate { await DeleteTaskItemAsync(captured); };
                 Grid.SetColumn(delTkBtn, 1);
                 tGrid.Children.Add(delTkBtn);
 
                 row.Child = tGrid;
+                AttachSwipeGesture(
+                    row,
+                    async delegate { await DeleteTaskItemAsync(captured); },
+                    async delegate { await ToggleTaskItemAsync(captured, !captured.IsCompleted); }
+                );
                 TasksListPanel.Children.Add(row);
             }
         }
 
-        // ==================== FILES HUB (ONEDRIVE FILE MANAGER & PHOTO BACKUP) ====================
+        // ==================== FILES HUB (GOOGLE DRIVE & ONEDRIVE FILE MANAGER) ====================
+        private AccountConfig GetPreferredDriveAccount(string providerHint = "")
+        {
+            if (!string.IsNullOrWhiteSpace(providerHint))
+            {
+                AccountConfig hinted = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == providerHint);
+                if (hinted != null) return hinted;
+            }
+            AccountConfig gAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
+            if (gAcc != null) return gAcc;
+            return _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+        }
+
         private void DriveNewFolderToggleBtn_Click(object sender, RoutedEventArgs e)
         {
             NewFolderForm.Visibility = (NewFolderForm.Visibility == Visibility.Visible) ? Visibility.Collapsed : Visibility.Visible;
         }
 
+        private async void DriveSearchBtn_Click(object sender, RoutedEventArgs e)
+        {
+            string q = (DriveSearchBox.Text ?? string.Empty).Trim();
+            AccountConfig gAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
+            if (gAcc != null)
+            {
+                ShowStatus(string.IsNullOrWhiteSpace(q) ? "Loading Google Drive..." : ("Searching Drive for '" + q + "'..."), true);
+                List<OneDriveItem> items = await _google.FetchDriveItemsAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, _currentDriveFolderId, q);
+                _storage.Data.DriveItems = items;
+                DrivePathText.Text = string.IsNullOrWhiteSpace(q) ? _currentDrivePath : ("SEARCH: " + q.ToUpperInvariant());
+                RenderDriveList();
+                ShowStatus("Found " + items.Count + " Drive items.", false);
+            }
+            else
+            {
+                RenderDriveList();
+            }
+        }
+
         private async void CreateFolderBtn_Click(object sender, RoutedEventArgs e)
         {
-            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
-            if (msAcc == null)
+            AccountConfig acc = GetPreferredDriveAccount();
+            if (acc == null)
             {
-                ShowStatus("Connect a Microsoft Entra / Outlook account first.", false);
+                ShowStatus("Connect a Google or Microsoft account first.", false);
                 return;
             }
             string name = (NewFolderNameBox.Text ?? string.Empty).Trim();
@@ -1568,8 +1903,10 @@ namespace MetroWorkspaceW10M
                 ShowStatus("Enter a folder name.", false);
                 return;
             }
-            ShowStatus("Creating OneDrive folder...", true);
-            string err = await _msGraph.CreateOneDriveFolderAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, _currentDriveFolderId, name);
+            ShowStatus("Creating folder...", true);
+            string err = acc.Provider == "GoogleOAuth"
+                ? await _google.CreateDriveFolderAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, _currentDriveFolderId, name)
+                : await _msGraph.CreateOneDriveFolderAsync(acc, _storage.Data.Settings.MicrosoftClientId, _currentDriveFolderId, name);
             if (string.IsNullOrEmpty(err))
             {
                 NewFolderNameBox.Text = string.Empty;
@@ -1584,10 +1921,10 @@ namespace MetroWorkspaceW10M
 
         private async void DriveUploadBtn_Click(object sender, RoutedEventArgs e)
         {
-            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
-            if (msAcc == null)
+            AccountConfig acc = GetPreferredDriveAccount();
+            if (acc == null)
             {
-                ShowStatus("Connect a Microsoft Entra / Outlook account first to upload to OneDrive.", false);
+                ShowStatus("Connect a Google or Microsoft account first to upload files.", false);
                 return;
             }
             try
@@ -1599,19 +1936,22 @@ namespace MetroWorkspaceW10M
                 StorageFile file = await picker.PickSingleFileAsync();
                 if (file == null) return;
 
-                ShowStatus("Uploading " + file.Name + " to OneDrive...", true);
+                ShowStatus("Uploading " + file.Name + "...", true);
                 IBuffer buf = await FileIO.ReadBufferAsync(file);
                 byte[] bytes = buf.ToArray();
-                string err = await _msGraph.UploadFileToOneDriveAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, _currentDriveFolderId, file.Name, bytes);
+                string mime = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType;
+                string err = acc.Provider == "GoogleOAuth"
+                    ? await _google.UploadFileToDriveAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, _currentDriveFolderId, file.Name, mime, bytes)
+                    : await _msGraph.UploadFileToOneDriveAsync(acc, _storage.Data.Settings.MicrosoftClientId, _currentDriveFolderId, file.Name, bytes);
                 if (string.IsNullOrEmpty(err))
                 {
-                    Log("[OK] Uploaded to OneDrive: " + file.Name + " (" + bytes.Length + " bytes)");
+                    Log("[OK] Uploaded: " + file.Name + " (" + bytes.Length + " bytes)");
                     await RefreshOneDriveFolderAsync();
-                    ShowStatus("Uploaded " + file.Name + " to OneDrive!", false);
+                    ShowStatus("Uploaded " + file.Name + "!", false);
                 }
                 else
                 {
-                    Log("[ERR] OneDrive upload: " + err);
+                    Log("[ERR] Upload: " + err);
                     ShowStatus(err, false);
                 }
             }
@@ -1626,42 +1966,83 @@ namespace MetroWorkspaceW10M
             if (_driveFolderIds.Count > 0)
             {
                 _currentDriveFolderId = _driveFolderIds.Pop();
-                _currentDrivePath = _driveFolderNames.Count > 0 ? _driveFolderNames.Pop() : "ONEDRIVE / ROOT";
+                _currentDrivePath = _driveFolderNames.Count > 0 ? _driveFolderNames.Pop() : "DRIVE / ROOT";
             }
             else
             {
                 _currentDriveFolderId = string.Empty;
-                _currentDrivePath = "ONEDRIVE / ROOT";
+                _currentDrivePath = "DRIVE / ROOT";
             }
             await RefreshOneDriveFolderAsync();
         }
 
         private async Task RefreshOneDriveFolderAsync()
         {
-            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
-            if (msAcc == null) return;
-            ShowStatus("Loading OneDrive folder...", true);
-            List<OneDriveItem> items = await _msGraph.FetchOneDriveItemsAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, _currentDriveFolderId);
+            AccountConfig acc = GetPreferredDriveAccount();
+            if (acc == null) return;
+            ShowStatus("Loading Drive folder...", true);
+            List<OneDriveItem> items = acc.Provider == "GoogleOAuth"
+                ? await _google.FetchDriveItemsAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, _currentDriveFolderId, string.Empty)
+                : await _msGraph.FetchOneDriveItemsAsync(acc, _storage.Data.Settings.MicrosoftClientId, _currentDriveFolderId);
             _storage.Data.DriveItems = items;
             DrivePathText.Text = _currentDrivePath;
             DriveUpBtn.Visibility = _driveFolderIds.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             UpdateLiveTiles();
             RenderDriveList();
-            ShowStatus("Loaded " + items.Count + " OneDrive items.", false);
+            ShowStatus("Loaded " + items.Count + " Drive items.", false);
+        }
+
+        private async Task OpenDriveFolderAsync(OneDriveItem folder)
+        {
+            _driveFolderIds.Push(_currentDriveFolderId);
+            _driveFolderNames.Push(_currentDrivePath);
+            _currentDriveFolderId = folder.Id;
+            _currentDrivePath = _currentDrivePath + " / " + folder.Name.ToUpperInvariant();
+            await RefreshOneDriveFolderAsync();
+        }
+
+        private async Task DeleteDriveItemAsync(OneDriveItem item)
+        {
+            if (item == null) return;
+            if (_storage.Data.Settings.ConfirmBeforeDelete)
+            {
+                MessageDialog dlg = new MessageDialog("Move '" + item.Name + "' to Trash?", "Delete File");
+                dlg.Commands.Add(new UICommand("Delete"));
+                dlg.Commands.Add(new UICommand("Cancel"));
+                IUICommand res = await dlg.ShowAsync();
+                if (res == null || res.Label != "Delete") return;
+            }
+            AccountConfig acc = FindAccount(item.AccountId);
+            if (acc == null) acc = GetPreferredDriveAccount(item.Provider);
+            if (acc != null)
+            {
+                if (acc.Provider == "GoogleOAuth")
+                    await _google.TrashDriveFileAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, item.Id);
+                else if (acc.Provider == "MicrosoftGraph")
+                    await _msGraph.DeleteOneDriveItemAsync(acc, _storage.Data.Settings.MicrosoftClientId, item.Id);
+            }
+            _storage.Data.DriveItems.Remove(item);
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderDriveList();
+            ShowStatus("Moved '" + item.Name + "' to Trash.", false);
         }
 
         private void RenderDriveList()
         {
             DriveListPanel.Children.Clear();
-            DrivePathText.Text = _currentDrivePath;
+            if (string.IsNullOrWhiteSpace(DriveSearchBox.Text))
+            {
+                DrivePathText.Text = _currentDrivePath;
+            }
             DriveUpBtn.Visibility = _driveFolderIds.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
-            if (msAcc == null)
+            AccountConfig acc = GetPreferredDriveAccount();
+            if (acc == null)
             {
                 DriveListPanel.Children.Add(new TextBlock
                 {
-                    Text = "Connect a Microsoft Entra ID / Outlook account to browse OneDrive files, upload Lumia photos, and convert Office documents to PDF.",
+                    Text = "Connect a Google OAuth or Microsoft Entra ID account to browse Google Drive & OneDrive files, upload photos, and export Docs/Office files.",
                     FontSize = 13,
                     Foreground = _palette.TextSecondaryBrush,
                     Margin = new Thickness(2, 16, 2, 0),
@@ -1674,7 +2055,7 @@ namespace MetroWorkspaceW10M
             {
                 DriveListPanel.Children.Add(new TextBlock
                 {
-                    Text = "This OneDrive folder is empty. Tap sync or UPLOAD FILE / PHOTO above.",
+                    Text = "This Drive folder is empty. Tap sync or UPLOAD FILE / PHOTO above.",
                     FontSize = 13,
                     Foreground = _palette.TextSecondaryBrush,
                     Margin = new Thickness(2, 16, 2, 0),
@@ -1683,9 +2064,18 @@ namespace MetroWorkspaceW10M
                 return;
             }
 
+            string qFilter = (acc.Provider == "MicrosoftGraph" && !string.IsNullOrWhiteSpace(DriveSearchBox.Text))
+                ? DriveSearchBox.Text.Trim().ToLowerInvariant()
+                : string.Empty;
+
             for (int i = 0; i < _storage.Data.DriveItems.Count; i++)
             {
                 OneDriveItem it = _storage.Data.DriveItems[i];
+                if (!string.IsNullOrEmpty(qFilter) && !(it.Name ?? string.Empty).ToLowerInvariant().Contains(qFilter))
+                {
+                    continue;
+                }
+
                 Border row = new Border
                 {
                     Background = _palette.BackgroundBrush,
@@ -1721,7 +2111,8 @@ namespace MetroWorkspaceW10M
 
                 StackPanel info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 info.Children.Add(new TextBlock { Text = it.Name, FontSize = 15, FontWeight = FontWeights.Light, Foreground = _palette.TextPrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis });
-                info.Children.Add(new TextBlock { Text = it.SizeText + (string.IsNullOrWhiteSpace(it.ModifiedText) ? string.Empty : ("  |  " + it.ModifiedText)), FontSize = 11, Foreground = _palette.TextSecondaryBrush });
+                string sub = it.SizeText + (string.IsNullOrWhiteSpace(it.ModifiedText) ? string.Empty : ("  |  " + it.ModifiedText));
+                info.Children.Add(new TextBlock { Text = sub, FontSize = 11, Foreground = _palette.TextSecondaryBrush });
                 Grid.SetColumn(info, 1);
                 g.Children.Add(info);
 
@@ -1731,28 +2122,29 @@ namespace MetroWorkspaceW10M
                 if (it.IsFolder)
                 {
                     Button openBtn = new Button { Content = "OPEN", FontSize = 11, Background = _palette.AccentBrush, Foreground = new SolidColorBrush(Colors.White), BorderThickness = new Thickness(0), Padding = new Thickness(10, 6, 10, 6) };
-                    openBtn.Click += async delegate
-                    {
-                        _driveFolderIds.Push(_currentDriveFolderId);
-                        _driveFolderNames.Push(_currentDrivePath);
-                        _currentDriveFolderId = captured.Id;
-                        _currentDrivePath = _currentDrivePath + " / " + captured.Name.ToUpperInvariant();
-                        await RefreshOneDriveFolderAsync();
-                    };
+                    openBtn.Click += async delegate { await OpenDriveFolderAsync(captured); };
                     acts.Children.Add(openBtn);
                 }
                 else
                 {
+                    string mime = it.MimeType ?? string.Empty;
                     string lower = (it.Name ?? string.Empty).ToLowerInvariant();
-                    if (lower.EndsWith(".docx") || lower.EndsWith(".xlsx") || lower.EndsWith(".pptx") || lower.EndsWith(".doc") || lower.EndsWith(".xls") || lower.EndsWith(".ppt"))
+                    bool isGoogleWorkspaceDoc = mime.StartsWith("application/vnd.google-apps.");
+                    bool isOffice = lower.EndsWith(".docx") || lower.EndsWith(".xlsx") || lower.EndsWith(".pptx") || lower.EndsWith(".doc") || lower.EndsWith(".xls") || lower.EndsWith(".ppt");
+
+                    if (isGoogleWorkspaceDoc || isOffice)
                     {
                         Button pdfBtn = new Button { Content = "PDF", FontSize = 11, Background = new SolidColorBrush(Colors.Transparent), Foreground = _palette.TextPrimaryBrush, BorderBrush = _palette.TextPrimaryBrush, BorderThickness = new Thickness(2), Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(0, 0, 4, 0) };
-                        pdfBtn.Click += async delegate { await DownloadOneDriveItemAsync(captured, true); };
+                        pdfBtn.Click += async delegate { await DownloadOneDriveItemAsync(captured, true, false); };
                         acts.Children.Add(pdfBtn);
                     }
 
-                    Button dlBtn = new Button { Content = "SAVE", FontSize = 11, Background = _palette.AccentBrush, Foreground = new SolidColorBrush(Colors.White), BorderThickness = new Thickness(0), Padding = new Thickness(10, 6, 10, 6) };
-                    dlBtn.Click += async delegate { await DownloadOneDriveItemAsync(captured, false); };
+                    Button openBtn = new Button { Content = "OPEN", FontSize = 11, Background = _palette.SurfaceAltBrush, Foreground = _palette.TextPrimaryBrush, BorderBrush = _palette.AccentBrush, BorderThickness = new Thickness(1), Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 4, 0) };
+                    openBtn.Click += async delegate { await DownloadOneDriveItemAsync(captured, false, true); };
+                    acts.Children.Add(openBtn);
+
+                    Button dlBtn = new Button { Content = "SAVE", FontSize = 11, Background = _palette.AccentBrush, Foreground = new SolidColorBrush(Colors.White), BorderThickness = new Thickness(0), Padding = new Thickness(8, 6, 8, 6) };
+                    dlBtn.Click += async delegate { await DownloadOneDriveItemAsync(captured, false, false); };
                     acts.Children.Add(dlBtn);
                 }
 
@@ -1760,19 +2152,62 @@ namespace MetroWorkspaceW10M
                 g.Children.Add(acts);
 
                 row.Child = g;
+                AttachSwipeGesture(
+                    row,
+                    async delegate { await DeleteDriveItemAsync(captured); },
+                    async delegate
+                    {
+                        if (captured.IsFolder) await OpenDriveFolderAsync(captured);
+                        else await DownloadOneDriveItemAsync(captured, false, false);
+                    }
+                );
                 DriveListPanel.Children.Add(row);
             }
         }
 
-        private async Task DownloadOneDriveItemAsync(OneDriveItem item, bool asPdf)
+        private async Task DownloadOneDriveItemAsync(OneDriveItem item, bool asPdf, bool openInline = false)
         {
-            AccountConfig msAcc = FindAccount(item.AccountId);
-            if (msAcc == null) msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
-            if (msAcc == null) return;
+            AccountConfig acc = FindAccount(item.AccountId);
+            if (acc == null) acc = GetPreferredDriveAccount(item.Provider);
+            if (acc == null) return;
 
-            string outName = asPdf ? (Path.GetFileNameWithoutExtension(item.Name) + ".pdf") : item.Name;
+            string outName = item.Name ?? "file";
+            string exportMime = string.Empty;
+            string mime = item.MimeType ?? string.Empty;
+
+            if (acc.Provider == "GoogleOAuth")
+            {
+                if (mime == "application/vnd.google-apps.document")
+                {
+                    exportMime = asPdf ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+                    outName = Path.GetFileNameWithoutExtension(outName) + (asPdf ? ".pdf" : ".docx");
+                }
+                else if (mime == "application/vnd.google-apps.spreadsheet")
+                {
+                    exportMime = asPdf ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+                    outName = Path.GetFileNameWithoutExtension(outName) + (asPdf ? ".pdf" : ".xlsx");
+                }
+                else if (mime == "application/vnd.google-apps.presentation")
+                {
+                    exportMime = asPdf ? "application/pdf" : "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+                    outName = Path.GetFileNameWithoutExtension(outName) + (asPdf ? ".pdf" : ".pptx");
+                }
+                else if (mime.StartsWith("application/vnd.google-apps."))
+                {
+                    exportMime = "application/pdf";
+                    outName = Path.GetFileNameWithoutExtension(outName) + ".pdf";
+                }
+            }
+            else if (asPdf)
+            {
+                outName = Path.GetFileNameWithoutExtension(outName) + ".pdf";
+            }
+
             ShowStatus("Downloading " + outName + "...", true);
-            byte[] data = await _msGraph.DownloadOneDriveFileAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, item.Id, asPdf);
+            byte[] data = acc.Provider == "GoogleOAuth"
+                ? await _google.DownloadDriveFileAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, item.Id, exportMime)
+                : await _msGraph.DownloadOneDriveFileAsync(acc, _storage.Data.Settings.MicrosoftClientId, item.Id, asPdf);
+
             if (data == null || data.Length == 0)
             {
                 ShowStatus("Download failed for " + outName + ".", false);
@@ -1781,6 +2216,15 @@ namespace MetroWorkspaceW10M
 
             try
             {
+                if (openInline)
+                {
+                    StorageFile tmp = await ApplicationData.Current.TemporaryFolder.CreateFileAsync(outName, CreationCollisionOption.ReplaceExisting);
+                    await FileIO.WriteBytesAsync(tmp, data);
+                    await Launcher.LaunchFileAsync(tmp);
+                    ShowStatus("Opened " + outName + ".", false);
+                    return;
+                }
+
                 string ext = Path.GetExtension(outName);
                 if (string.IsNullOrWhiteSpace(ext)) ext = ".bin";
                 FileSavePicker savePicker = new FileSavePicker();
@@ -1791,7 +2235,7 @@ namespace MetroWorkspaceW10M
                 if (target != null)
                 {
                     await FileIO.WriteBytesAsync(target, data);
-                    Log("[OK] Saved OneDrive file: " + target.Name);
+                    Log("[OK] Saved file: " + target.Name);
                     ShowStatus("Saved " + target.Name + " to your Lumia!", false);
                 }
                 else
@@ -1805,7 +2249,7 @@ namespace MetroWorkspaceW10M
             }
         }
 
-        // ==================== NOTES HUB (ONENOTE & LOCAL NOTES) ====================
+        // ==================== NOTES HUB (GOOGLE DRIVE NOTES, ONENOTE & LOCAL) ====================
         private void ToggleNewNoteBtn_Click(object sender, RoutedEventArgs e)
         {
             NewNoteForm.Visibility = (NewNoteForm.Visibility == Visibility.Visible) ? Visibility.Collapsed : Visibility.Visible;
@@ -1822,8 +2266,25 @@ namespace MetroWorkspaceW10M
             }
             if (string.IsNullOrWhiteSpace(title)) title = "Metro Note";
 
+            AccountConfig gAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
             AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
-            if (msAcc != null)
+            if (gAcc != null)
+            {
+                ShowStatus("Saving note to Google Drive...", true);
+                string err = await _google.CreateGoogleNoteAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, title, body);
+                if (string.IsNullOrEmpty(err))
+                {
+                    NoteTitleBox.Text = string.Empty;
+                    NoteBodyBox.Text = string.Empty;
+                    NewNoteForm.Visibility = Visibility.Collapsed;
+                    Log("[OK] Saved Google Note: " + title);
+                    await SyncAllAsync(false);
+                    ShowStatus("Note saved to Google Drive!", false);
+                    return;
+                }
+                ShowStatus(err, false);
+            }
+            else if (msAcc != null)
             {
                 ShowStatus("Saving note to OneNote...", true);
                 string err = await _msGraph.CreateOneNotePageAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, title, body);
@@ -1860,6 +2321,35 @@ namespace MetroWorkspaceW10M
             }
         }
 
+        private async Task DeleteNoteItemAsync(NoteItem n)
+        {
+            if (n == null) return;
+            if (_storage.Data.Settings.ConfirmBeforeDelete)
+            {
+                MessageDialog dlg = new MessageDialog("Delete note '" + n.Title + "'?", "Delete Note");
+                dlg.Commands.Add(new UICommand("Delete"));
+                dlg.Commands.Add(new UICommand("Cancel"));
+                IUICommand res = await dlg.ShowAsync();
+                if (res == null || res.Label != "Delete") return;
+            }
+            AccountConfig acc = FindAccount(n.AccountId);
+            if (n.Source == "Google Notes")
+            {
+                if (acc == null) acc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
+                if (acc != null) await _google.TrashDriveFileAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, n.Id);
+            }
+            else if (n.Source != "Local")
+            {
+                if (acc == null) acc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+                if (acc != null) await _msGraph.DeleteOneNotePageAsync(acc, _storage.Data.Settings.MicrosoftClientId, n.Id);
+            }
+            _storage.Data.Notes.Remove(n);
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderNotesList();
+            ShowStatus("Note deleted.", false);
+        }
+
         private void RenderNotesList()
         {
             NotesListPanel.Children.Clear();
@@ -1867,7 +2357,7 @@ namespace MetroWorkspaceW10M
             {
                 NotesListPanel.Children.Add(new TextBlock
                 {
-                    Text = "No notes yet. Tap + NEW NOTE above or connect Microsoft Entra ID to sync your OneNote pages.",
+                    Text = "No notes yet. Tap + NEW NOTE above to save cloud notes to Google Drive, OneNote, or locally.",
                     FontSize = 13,
                     Foreground = _palette.TextSecondaryBrush,
                     Margin = new Thickness(2, 16, 2, 0),
@@ -1898,13 +2388,18 @@ namespace MetroWorkspaceW10M
 
                 StackPanel sp = new StackPanel();
                 sp.Children.Add(new TextBlock { Text = n.Title, FontSize = 16, FontWeight = FontWeights.Light, Foreground = _palette.TextPrimaryBrush, TextWrapping = TextWrapping.Wrap });
-                sp.Children.Add(new TextBlock { Text = (n.SectionName ?? "Notes") + "  |  " + (n.ModifiedText ?? string.Empty) + "  |  " + (n.Source ?? "OneNote"), FontSize = 11, Foreground = _palette.TextSecondaryBrush, Margin = new Thickness(0, 3, 0, 0) });
+                sp.Children.Add(new TextBlock { Text = (n.SectionName ?? "Notes") + "  |  " + (n.ModifiedText ?? string.Empty) + "  |  " + (n.Source ?? "Cloud"), FontSize = 11, Foreground = _palette.TextSecondaryBrush, Margin = new Thickness(0, 3, 0, 0) });
 
                 tapBtn.Content = sp;
                 NoteItem captured = n;
                 tapBtn.Click += async delegate { await OpenNoteReaderAsync(captured); };
 
                 row.Child = tapBtn;
+                AttachSwipeGesture(
+                    row,
+                    async delegate { await DeleteNoteItemAsync(captured); },
+                    delegate { CopyTextToClipboard(captured.Title + "\n\n" + (captured.ContentText ?? string.Empty), "Note copied to clipboard."); }
+                );
                 NotesListPanel.Children.Add(row);
             }
         }
@@ -1912,12 +2407,29 @@ namespace MetroWorkspaceW10M
         private async Task OpenNoteReaderAsync(NoteItem note)
         {
             NoteReaderTitleText.Text = note.Title;
-            NoteReaderMetaText.Text = (note.SectionName ?? "Notes") + "  |  " + (note.ModifiedText ?? string.Empty) + "  |  " + (note.Source ?? "OneNote");
+            NoteReaderMetaText.Text = (note.SectionName ?? "Notes") + "  |  " + (note.ModifiedText ?? string.Empty) + "  |  " + (note.Source ?? "Cloud");
             NoteReaderOverlay.Visibility = Visibility.Visible;
 
             if (note.Source == "Local" || !string.IsNullOrWhiteSpace(note.ContentText))
             {
                 NoteReaderBodyText.Text = string.IsNullOrWhiteSpace(note.ContentText) ? "(Empty note)" : note.ContentText;
+                return;
+            }
+
+            if (note.Source == "Google Notes")
+            {
+                AccountConfig gAcc = FindAccount(note.AccountId);
+                if (gAcc == null) gAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
+                if (gAcc == null)
+                {
+                    NoteReaderBodyText.Text = "Google account not connected.";
+                    return;
+                }
+                NoteReaderBodyText.Text = "Loading Google Note...";
+                string content = await _google.FetchGoogleNoteContentAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, note.Id);
+                note.ContentText = content;
+                NoteReaderBodyText.Text = string.IsNullOrWhiteSpace(content) ? "(Empty note)" : content;
+                await _storage.SaveAsync();
                 return;
             }
 
@@ -1930,9 +2442,9 @@ namespace MetroWorkspaceW10M
             }
 
             NoteReaderBodyText.Text = "Loading OneNote page...";
-            string content = await _msGraph.FetchOneNotePageContentAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, note.Id);
-            note.ContentText = content;
-            NoteReaderBodyText.Text = content;
+            string msContent = await _msGraph.FetchOneNotePageContentAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, note.Id);
+            note.ContentText = msContent;
+            NoteReaderBodyText.Text = msContent;
             await _storage.SaveAsync();
         }
 

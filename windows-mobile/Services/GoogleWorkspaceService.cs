@@ -28,7 +28,7 @@ namespace MetroWorkspaceW10M.Services
         {
             HttpClient c = new HttpClient();
             c.Timeout = TimeSpan.FromSeconds(45);
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.7");
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.8");
             return c;
         }
 
@@ -36,9 +36,10 @@ namespace MetroWorkspaceW10M.Services
         {
             string scopes =
                 "https://www.googleapis.com/auth/gmail.modify " +
-                "https://www.googleapis.com/auth/contacts.readonly " +
+                "https://www.googleapis.com/auth/contacts " +
                 "https://www.googleapis.com/auth/calendar " +
                 "https://www.googleapis.com/auth/tasks " +
+                "https://www.googleapis.com/auth/drive " +
                 "https://www.googleapis.com/auth/userinfo.email";
 
             return "https://accounts.google.com/o/oauth2/v2/auth"
@@ -499,6 +500,75 @@ namespace MetroWorkspaceW10M.Services
             return list;
         }
 
+        public async Task<string> CreateContactAsync(AccountConfig acc, string clientId, string clientSecret, string name, string email, string phone, string company)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired.";
+            try
+            {
+                JsonObject payload = new JsonObject();
+                JsonArray names = new JsonArray();
+                JsonObject nObj = new JsonObject();
+                nObj["givenName"] = JsonValue.CreateStringValue(name ?? string.Empty);
+                names.Add(nObj);
+                payload["names"] = names;
+
+                if (!string.IsNullOrWhiteSpace(email))
+                {
+                    JsonArray emails = new JsonArray();
+                    JsonObject eObj = new JsonObject();
+                    eObj["value"] = JsonValue.CreateStringValue(email.Trim());
+                    emails.Add(eObj);
+                    payload["emailAddresses"] = emails;
+                }
+                if (!string.IsNullOrWhiteSpace(phone))
+                {
+                    JsonArray phones = new JsonArray();
+                    JsonObject pObj = new JsonObject();
+                    pObj["value"] = JsonValue.CreateStringValue(phone.Trim());
+                    phones.Add(pObj);
+                    payload["phoneNumbers"] = phones;
+                }
+                if (!string.IsNullOrWhiteSpace(company))
+                {
+                    JsonArray orgs = new JsonArray();
+                    JsonObject oObj = new JsonObject();
+                    oObj["name"] = JsonValue.CreateStringValue(company.Trim());
+                    orgs.Add(oObj);
+                    payload["organizations"] = orgs;
+                }
+
+                using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://people.googleapis.com/v1/people:createContact"))
+                {
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                    req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                    using (HttpResponseMessage resp = await _http.SendAsync(req))
+                    {
+                        if (resp.IsSuccessStatusCode) return string.Empty;
+                        string err = await resp.Content.ReadAsStringAsync();
+                        return "Create contact failed (" + (int)resp.StatusCode + "): " + TrimErr(err);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                return "Create contact error: " + ex.Message;
+            }
+        }
+
+        public async Task<bool> DeleteContactAsync(AccountConfig acc, string clientId, string clientSecret, string resourceName)
+        {
+            if (string.IsNullOrWhiteSpace(resourceName)) return false;
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return false;
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Delete, "https://people.googleapis.com/v1/" + resourceName + ":deleteContact"))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    return resp.IsSuccessStatusCode;
+                }
+            }
+        }
+
         public async Task<int> ExportContactsToLumiaAsync(List<ContactItem> contacts)
         {
             int exported = 0;
@@ -658,20 +728,28 @@ namespace MetroWorkspaceW10M.Services
             }
         }
 
-        public async Task<string> CreateCalendarEventAsync(AccountConfig acc, string clientId, string clientSecret, string title, DateTime startLocal, int durationMinutes, string location)
+        public async Task<string> CreateCalendarEventAsync(AccountConfig acc, string clientId, string clientSecret, string title, DateTime startLocal, int durationMinutes, string location, bool allDay)
         {
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired.";
-            DateTimeOffset st = new DateTimeOffset(startLocal);
-            DateTimeOffset en = st.AddMinutes(Math.Max(15, durationMinutes));
 
             JsonObject payload = new JsonObject();
             payload["summary"] = JsonValue.CreateStringValue(title);
             if (!string.IsNullOrWhiteSpace(location)) payload["location"] = JsonValue.CreateStringValue(location);
 
             JsonObject sObj = new JsonObject();
-            sObj["dateTime"] = JsonValue.CreateStringValue(st.ToString("o"));
             JsonObject eObj = new JsonObject();
-            eObj["dateTime"] = JsonValue.CreateStringValue(en.ToString("o"));
+            if (allDay)
+            {
+                sObj["date"] = JsonValue.CreateStringValue(startLocal.ToString("yyyy-MM-dd"));
+                eObj["date"] = JsonValue.CreateStringValue(startLocal.AddDays(1).ToString("yyyy-MM-dd"));
+            }
+            else
+            {
+                DateTimeOffset st = new DateTimeOffset(startLocal);
+                DateTimeOffset en = st.AddMinutes(Math.Max(15, durationMinutes));
+                sObj["dateTime"] = JsonValue.CreateStringValue(st.ToString("o"));
+                eObj["dateTime"] = JsonValue.CreateStringValue(en.ToString("o"));
+            }
             payload["start"] = sObj;
             payload["end"] = eObj;
 
@@ -777,12 +855,17 @@ namespace MetroWorkspaceW10M.Services
             return list;
         }
 
-        public async Task<string> AddTaskAsync(AccountConfig acc, string clientId, string clientSecret, string title, string notes)
+        public async Task<string> AddTaskAsync(AccountConfig acc, string clientId, string clientSecret, string title, string notes, string dueDateYyyyMmDd)
         {
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired.";
             JsonObject payload = new JsonObject();
             payload["title"] = JsonValue.CreateStringValue(title);
             if (!string.IsNullOrWhiteSpace(notes)) payload["notes"] = JsonValue.CreateStringValue(notes);
+            DateTime dueDt;
+            if (!string.IsNullOrWhiteSpace(dueDateYyyyMmDd) && DateTime.TryParse(dueDateYyyyMmDd.Trim(), out dueDt))
+            {
+                payload["due"] = JsonValue.CreateStringValue(dueDt.ToString("yyyy-MM-dd") + "T00:00:00.000Z");
+            }
 
             using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks"))
             {
@@ -829,6 +912,360 @@ namespace MetroWorkspaceW10M.Services
                     return resp.IsSuccessStatusCode;
                 }
             }
+        }
+
+        // ==================== GOOGLE DRIVE & DOCS (drive scope) ====================
+        public async Task<List<OneDriveItem>> FetchDriveItemsAsync(AccountConfig acc, string clientId, string clientSecret, string folderId, string searchQuery)
+        {
+            List<OneDriveItem> list = new List<OneDriveItem>();
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
+
+            string q;
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                string safeQ = searchQuery.Trim().Replace("'", "\\'");
+                q = "trashed=false and name contains '" + safeQ + "'";
+            }
+            else if (string.IsNullOrWhiteSpace(folderId))
+            {
+                q = "'root' in parents and trashed=false";
+            }
+            else
+            {
+                q = "'" + folderId.Replace("'", string.Empty) + "' in parents and trashed=false";
+            }
+
+            string pageToken = string.Empty;
+            while (true)
+            {
+                if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
+
+                string url = "https://www.googleapis.com/drive/v3/files?pageSize=200&orderBy=folder,name"
+                    + "&fields=" + Uri.EscapeDataString("nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink)")
+                    + "&q=" + Uri.EscapeDataString(q);
+                if (!string.IsNullOrEmpty(pageToken)) url += "&pageToken=" + Uri.EscapeDataString(pageToken);
+
+                string json = await GetJsonAsync(url, acc.AccessToken);
+                if (string.IsNullOrEmpty(json)) break;
+
+                JsonObject root = JsonObject.Parse(json);
+                if (root.ContainsKey("files") && root["files"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray arr = root["files"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject f = arr[i].GetObject();
+                        string mime = GetStr(f, "mimeType", string.Empty);
+                        bool isFolder = string.Equals(mime, "application/vnd.google-apps.folder", StringComparison.OrdinalIgnoreCase);
+                        long size = 0;
+                        string szStr = GetStr(f, "size", string.Empty);
+                        if (!string.IsNullOrEmpty(szStr)) long.TryParse(szStr, out size);
+
+                        string modRaw = GetStr(f, "modifiedTime", string.Empty);
+                        string modText = string.Empty;
+                        DateTimeOffset dto;
+                        if (DateTimeOffset.TryParse(modRaw, out dto)) modText = dto.ToLocalTime().ToString("MMM d, yyyy");
+
+                        string sizeLabel;
+                        if (isFolder) sizeLabel = "FOLDER";
+                        else if (mime == "application/vnd.google-apps.document") sizeLabel = "GOOGLE DOC";
+                        else if (mime == "application/vnd.google-apps.spreadsheet") sizeLabel = "GOOGLE SHEET";
+                        else if (mime == "application/vnd.google-apps.presentation") sizeLabel = "GOOGLE SLIDES";
+                        else sizeLabel = FormatDriveSize(size);
+
+                        list.Add(new OneDriveItem
+                        {
+                            Id = GetStr(f, "id", string.Empty),
+                            AccountId = acc.Id,
+                            Name = GetStr(f, "name", "(Unnamed)"),
+                            IsFolder = isFolder,
+                            SizeBytes = size,
+                            SizeText = sizeLabel,
+                            ModifiedText = modText,
+                            ParentId = folderId ?? string.Empty,
+                            WebUrl = GetStr(f, "webViewLink", string.Empty),
+                            Provider = "GoogleDrive",
+                            MimeType = mime
+                        });
+                    }
+                }
+
+                pageToken = GetStr(root, "nextPageToken", string.Empty);
+                if (string.IsNullOrEmpty(pageToken)) break;
+            }
+
+            list.Sort(delegate (OneDriveItem a, OneDriveItem b)
+            {
+                if (a.IsFolder != b.IsFolder) return a.IsFolder ? -1 : 1;
+                return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+            });
+            return list;
+        }
+
+        public async Task<string> CreateDriveFolderAsync(AccountConfig acc, string clientId, string clientSecret, string parentFolderId, string folderName)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired.";
+            if (string.IsNullOrWhiteSpace(folderName)) return "Enter a folder name.";
+
+            try
+            {
+                JsonObject payload = new JsonObject();
+                payload["name"] = JsonValue.CreateStringValue(folderName.Trim());
+                payload["mimeType"] = JsonValue.CreateStringValue("application/vnd.google-apps.folder");
+                if (!string.IsNullOrWhiteSpace(parentFolderId))
+                {
+                    JsonArray parents = new JsonArray();
+                    parents.Add(JsonValue.CreateStringValue(parentFolderId));
+                    payload["parents"] = parents;
+                }
+
+                using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://www.googleapis.com/drive/v3/files"))
+                {
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                    req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                    using (HttpResponseMessage resp = await _http.SendAsync(req))
+                    {
+                        if (resp.IsSuccessStatusCode) return string.Empty;
+                        string err = await resp.Content.ReadAsStringAsync();
+                        return "Create folder failed (" + (int)resp.StatusCode + "): " + TrimErr(err);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                return "Create folder error: " + ex.Message;
+            }
+        }
+
+        public async Task<string> UploadFileToDriveAsync(AccountConfig acc, string clientId, string clientSecret, string parentFolderId, string fileName, string mimeType, byte[] data)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired.";
+            if (data == null || data.Length == 0) return "Selected file is empty.";
+
+            try
+            {
+                JsonObject meta = new JsonObject();
+                meta["name"] = JsonValue.CreateStringValue(fileName ?? "upload.bin");
+                if (!string.IsNullOrWhiteSpace(parentFolderId))
+                {
+                    JsonArray parents = new JsonArray();
+                    parents.Add(JsonValue.CreateStringValue(parentFolderId));
+                    meta["parents"] = parents;
+                }
+
+                string ct = string.IsNullOrWhiteSpace(mimeType) ? "application/octet-stream" : mimeType;
+
+                if (data.Length <= 4 * 1024 * 1024)
+                {
+                    string boundary = "mw_gd_" + Guid.NewGuid().ToString("N");
+                    byte[] headerBytes = Encoding.UTF8.GetBytes(
+                        "--" + boundary + "\r\n"
+                        + "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+                        + meta.Stringify() + "\r\n"
+                        + "--" + boundary + "\r\n"
+                        + "Content-Type: " + ct + "\r\n\r\n");
+                    byte[] footerBytes = Encoding.UTF8.GetBytes("\r\n--" + boundary + "--\r\n");
+                    byte[] bodyBytes = new byte[headerBytes.Length + data.Length + footerBytes.Length];
+                    Buffer.BlockCopy(headerBytes, 0, bodyBytes, 0, headerBytes.Length);
+                    Buffer.BlockCopy(data, 0, bodyBytes, headerBytes.Length, data.Length);
+                    Buffer.BlockCopy(footerBytes, 0, bodyBytes, headerBytes.Length + data.Length, footerBytes.Length);
+
+                    using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart"))
+                    {
+                        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                        req.Content = new ByteArrayContent(bodyBytes);
+                        req.Content.Headers.ContentType = MediaTypeHeaderValue.Parse("multipart/related; boundary=" + boundary);
+                        using (HttpResponseMessage resp = await _http.SendAsync(req))
+                        {
+                            if (resp.IsSuccessStatusCode) return string.Empty;
+                            string err = await resp.Content.ReadAsStringAsync();
+                            return "Google Drive upload failed (" + (int)resp.StatusCode + "): " + TrimErr(err);
+                        }
+                    }
+                }
+
+                // Resumable upload for large files (> 4 MB)
+                string sessionUri = string.Empty;
+                using (HttpRequestMessage sReq = new HttpRequestMessage(HttpMethod.Post, "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable"))
+                {
+                    sReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                    sReq.Headers.Add("X-Upload-Content-Type", ct);
+                    sReq.Headers.Add("X-Upload-Content-Length", data.Length.ToString());
+                    sReq.Content = new StringContent(meta.Stringify(), Encoding.UTF8, "application/json");
+                    using (HttpResponseMessage sResp = await _http.SendAsync(sReq))
+                    {
+                        if (!sResp.IsSuccessStatusCode)
+                        {
+                            string sErr = await sResp.Content.ReadAsStringAsync();
+                            return "Drive upload session failed (" + (int)sResp.StatusCode + "): " + TrimErr(sErr);
+                        }
+                        if (sResp.Headers.Location != null) sessionUri = sResp.Headers.Location.ToString();
+                    }
+                }
+                if (string.IsNullOrEmpty(sessionUri)) return "Google Drive did not return upload session URL.";
+
+                using (HttpRequestMessage pReq = new HttpRequestMessage(HttpMethod.Put, sessionUri))
+                {
+                    pReq.Content = new ByteArrayContent(data);
+                    pReq.Content.Headers.ContentType = new MediaTypeHeaderValue(ct);
+                    using (HttpResponseMessage pResp = await _http.SendAsync(pReq))
+                    {
+                        if (pResp.IsSuccessStatusCode) return string.Empty;
+                        string pErr = await pResp.Content.ReadAsStringAsync();
+                        return "Drive upload failed (" + (int)pResp.StatusCode + "): " + TrimErr(pErr);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                return "Google Drive upload error: " + ex.Message;
+            }
+        }
+
+        public async Task<byte[]> DownloadDriveFileAsync(AccountConfig acc, string clientId, string clientSecret, string fileId, string exportMimeType)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return null;
+            try
+            {
+                string url = string.IsNullOrWhiteSpace(exportMimeType)
+                    ? "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(fileId) + "?alt=media"
+                    : "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(fileId) + "/export?mimeType=" + Uri.EscapeDataString(exportMimeType);
+
+                using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Get, url))
+                {
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                    using (HttpResponseMessage resp = await _http.SendAsync(req))
+                    {
+                        if (!resp.IsSuccessStatusCode) return null;
+                        return await resp.Content.ReadAsByteArrayAsync();
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public async Task<bool> TrashDriveFileAsync(AccountConfig acc, string clientId, string clientSecret, string fileId)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return false;
+            JsonObject payload = new JsonObject();
+            payload["trashed"] = JsonValue.CreateBooleanValue(true);
+            using (HttpRequestMessage req = new HttpRequestMessage(new HttpMethod("PATCH"), "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(fileId)))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    return resp.IsSuccessStatusCode;
+                }
+            }
+        }
+
+        // ==================== GOOGLE CLOUD NOTES (Metro Notes folder in Drive) ====================
+        private async Task<string> EnsureMetroNotesFolderIdAsync(AccountConfig acc)
+        {
+            string q = "name='Metro Notes' and mimeType='application/vnd.google-apps.folder' and trashed=false";
+            string url = "https://www.googleapis.com/drive/v3/files?pageSize=5&fields=" + Uri.EscapeDataString("files(id,name)") + "&q=" + Uri.EscapeDataString(q);
+            string json = await GetJsonAsync(url, acc.AccessToken);
+            if (!string.IsNullOrEmpty(json))
+            {
+                JsonObject root = JsonObject.Parse(json);
+                if (root.ContainsKey("files") && root["files"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray arr = root["files"].GetArray();
+                    if (arr.Count > 0) return GetStr(arr[0].GetObject(), "id", string.Empty);
+                }
+            }
+            JsonObject payload = new JsonObject();
+            payload["name"] = JsonValue.CreateStringValue("Metro Notes");
+            payload["mimeType"] = JsonValue.CreateStringValue("application/vnd.google-apps.folder");
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://www.googleapis.com/drive/v3/files"))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    if (!resp.IsSuccessStatusCode) return string.Empty;
+                    string body = await resp.Content.ReadAsStringAsync();
+                    return GetStr(JsonObject.Parse(body), "id", string.Empty);
+                }
+            }
+        }
+
+        public async Task<List<NoteItem>> FetchGoogleNotesAsync(AccountConfig acc, string clientId, string clientSecret)
+        {
+            List<NoteItem> list = new List<NoteItem>();
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
+            try
+            {
+                string folderQ = "name='Metro Notes' and mimeType='application/vnd.google-apps.folder' and trashed=false";
+                string fJson = await GetJsonAsync("https://www.googleapis.com/drive/v3/files?pageSize=5&fields=" + Uri.EscapeDataString("files(id)") + "&q=" + Uri.EscapeDataString(folderQ), acc.AccessToken);
+                if (string.IsNullOrEmpty(fJson)) return list;
+                JsonObject fRoot = JsonObject.Parse(fJson);
+                if (!fRoot.ContainsKey("files") || fRoot["files"].ValueType != JsonValueType.Array) return list;
+                JsonArray fArr = fRoot["files"].GetArray();
+                if (fArr.Count == 0) return list;
+                string folderId = GetStr(fArr[0].GetObject(), "id", string.Empty);
+                if (string.IsNullOrEmpty(folderId)) return list;
+
+                string nUrl = "https://www.googleapis.com/drive/v3/files?pageSize=100&orderBy=modifiedTime desc&fields="
+                    + Uri.EscapeDataString("files(id,name,modifiedTime)")
+                    + "&q=" + Uri.EscapeDataString("'" + folderId + "' in parents and trashed=false");
+                string nJson = await GetJsonAsync(nUrl, acc.AccessToken);
+                if (string.IsNullOrEmpty(nJson)) return list;
+                JsonObject nRoot = JsonObject.Parse(nJson);
+                if (!nRoot.ContainsKey("files") || nRoot["files"].ValueType != JsonValueType.Array) return list;
+                JsonArray nArr = nRoot["files"].GetArray();
+                for (int i = 0; i < nArr.Count; i++)
+                {
+                    JsonObject f = nArr[i].GetObject();
+                    string rawName = GetStr(f, "name", "Metro Note");
+                    string title = rawName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ? rawName.Substring(0, rawName.Length - 4) : rawName;
+                    string modRaw = GetStr(f, "modifiedTime", string.Empty);
+                    string modText = string.Empty;
+                    DateTimeOffset dto;
+                    if (DateTimeOffset.TryParse(modRaw, out dto)) modText = dto.ToLocalTime().ToString("MMM d, h:mm tt");
+
+                    list.Add(new NoteItem
+                    {
+                        Id = GetStr(f, "id", string.Empty),
+                        AccountId = acc.Id,
+                        Title = title,
+                        SectionName = "Metro Notes (Drive)",
+                        ModifiedText = modText,
+                        Source = "Google Drive"
+                    });
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        public async Task<string> FetchGoogleNoteContentAsync(AccountConfig acc, string clientId, string clientSecret, string fileId)
+        {
+            byte[] bytes = await DownloadDriveFileAsync(acc, clientId, clientSecret, fileId, string.Empty);
+            if (bytes == null) return "(Could not load note from Google Drive.)";
+            return Encoding.UTF8.GetString(bytes);
+        }
+
+        public async Task<string> CreateGoogleNoteAsync(AccountConfig acc, string clientId, string clientSecret, string title, string bodyText)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired.";
+            string folderId = await EnsureMetroNotesFolderIdAsync(acc);
+            if (string.IsNullOrEmpty(folderId)) return "Could not create Metro Notes folder in Google Drive.";
+            string fileName = (string.IsNullOrWhiteSpace(title) ? "Metro Note" : title.Trim()) + ".txt";
+            byte[] data = Encoding.UTF8.GetBytes(bodyText ?? string.Empty);
+            return await UploadFileToDriveAsync(acc, clientId, clientSecret, folderId, fileName, "text/plain", data);
+        }
+
+        private static string FormatDriveSize(long bytes)
+        {
+            if (bytes < 1024) return bytes + " B";
+            if (bytes < 1024 * 1024) return (bytes / 1024.0).ToString("F1") + " KB";
+            if (bytes < 1024L * 1024L * 1024L) return (bytes / (1024.0 * 1024.0)).ToString("F1") + " MB";
+            return (bytes / (1024.0 * 1024.0 * 1024.0)).ToString("F2") + " GB";
         }
 
         private static MailMessageItem ParseGmailMessage(string json, AccountConfig acc, string folder)

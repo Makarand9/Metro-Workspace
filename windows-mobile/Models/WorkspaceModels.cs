@@ -218,6 +218,8 @@ namespace MetroWorkspaceW10M.Models
         public string ModifiedText { get; set; }
         public string ParentId { get; set; }
         public string WebUrl { get; set; }
+        public string Provider { get; set; }
+        public string MimeType { get; set; }
 
         public OneDriveItem()
         {
@@ -230,6 +232,8 @@ namespace MetroWorkspaceW10M.Models
             ModifiedText = string.Empty;
             ParentId = string.Empty;
             WebUrl = string.Empty;
+            Provider = "MicrosoftGraph";
+            MimeType = string.Empty;
         }
     }
 

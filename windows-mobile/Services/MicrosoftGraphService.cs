@@ -40,7 +40,7 @@ namespace MetroWorkspaceW10M.Services
         {
             HttpClient c = new HttpClient();
             c.Timeout = TimeSpan.FromSeconds(45);
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.7");
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.8");
             return c;
         }
 
@@ -446,6 +446,49 @@ namespace MetroWorkspaceW10M.Services
             }
         }
 
+        public async Task<string> CreateContactAsync(AccountConfig acc, string clientId, string name, string email, string phone, string company)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId)) return "Outlook token expired.";
+            try
+            {
+                JsonObject payload = new JsonObject();
+                payload["givenName"] = JsonValue.CreateStringValue(name ?? string.Empty);
+                payload["displayName"] = JsonValue.CreateStringValue(name ?? string.Empty);
+                if (!string.IsNullOrWhiteSpace(phone)) payload["mobilePhone"] = JsonValue.CreateStringValue(phone.Trim());
+                if (!string.IsNullOrWhiteSpace(company)) payload["companyName"] = JsonValue.CreateStringValue(company.Trim());
+                if (!string.IsNullOrWhiteSpace(email))
+                {
+                    JsonArray emails = new JsonArray();
+                    JsonObject eObj = new JsonObject();
+                    eObj["address"] = JsonValue.CreateStringValue(email.Trim());
+                    emails.Add(eObj);
+                    payload["emailAddresses"] = emails;
+                }
+                using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://graph.microsoft.com/v1.0/me/contacts"))
+                {
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                    req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                    using (HttpResponseMessage resp = await _http.SendAsync(req))
+                    {
+                        if (resp.IsSuccessStatusCode) return string.Empty;
+                        string err = await resp.Content.ReadAsStringAsync();
+                        return "Outlook contact failed (" + (int)resp.StatusCode + "): " + TrimErr(err);
+                    }
+                }
+            }
+            catch (Exception ex) { return "Outlook contact error: " + ex.Message; }
+        }
+
+        public async Task<bool> DeleteContactAsync(AccountConfig acc, string clientId, string contactId)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId)) return false;
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Delete, "https://graph.microsoft.com/v1.0/me/contacts/" + Uri.EscapeDataString(contactId)))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                using (HttpResponseMessage resp = await _http.SendAsync(req)) { return resp.IsSuccessStatusCode; }
+            }
+        }
+
         public async Task<List<ContactItem>> FetchContactsAsync(AccountConfig acc, string clientId)
         {
             List<ContactItem> list = new List<ContactItem>();
@@ -578,16 +621,17 @@ namespace MetroWorkspaceW10M.Services
             }
         }
 
-        public async Task<string> CreateCalendarEventAsync(AccountConfig acc, string clientId, string title, DateTime startLocal, int durationMinutes, string location)
+        public async Task<string> CreateCalendarEventAsync(AccountConfig acc, string clientId, string title, DateTime startLocal, int durationMinutes, string location, bool allDay)
         {
             if (!await EnsureValidTokenAsync(acc, clientId)) return "Outlook token expired.";
             try
             {
-                DateTime startUtc = startLocal.ToUniversalTime();
-                DateTime endUtc = startUtc.AddMinutes(Math.Max(15, durationMinutes));
-
                 JsonObject ev = new JsonObject();
                 ev["subject"] = JsonValue.CreateStringValue(title ?? "(Untitled Event)");
+                ev["isAllDay"] = JsonValue.CreateBooleanValue(allDay);
+
+                DateTime startUtc = allDay ? startLocal.Date : startLocal.ToUniversalTime();
+                DateTime endUtc = allDay ? startLocal.Date.AddDays(1) : startUtc.AddMinutes(Math.Max(15, durationMinutes));
 
                 JsonObject startObj = new JsonObject();
                 startObj["dateTime"] = JsonValue.CreateStringValue(startUtc.ToString("yyyy-MM-ddTHH:mm:ss"));
@@ -721,7 +765,7 @@ namespace MetroWorkspaceW10M.Services
             return list;
         }
 
-        public async Task<string> AddTodoTaskAsync(AccountConfig acc, string clientId, string title)
+        public async Task<string> AddTodoTaskAsync(AccountConfig acc, string clientId, string title, string dueDateYyyyMmDd)
         {
             if (!await EnsureValidTokenAsync(acc, clientId)) return "Outlook token expired.";
             try
@@ -731,6 +775,14 @@ namespace MetroWorkspaceW10M.Services
 
                 JsonObject payload = new JsonObject();
                 payload["title"] = JsonValue.CreateStringValue(title ?? string.Empty);
+                DateTime dueDt;
+                if (!string.IsNullOrWhiteSpace(dueDateYyyyMmDd) && DateTime.TryParse(dueDateYyyyMmDd.Trim(), out dueDt))
+                {
+                    JsonObject dObj = new JsonObject();
+                    dObj["dateTime"] = JsonValue.CreateStringValue(dueDt.ToString("yyyy-MM-dd") + "T00:00:00");
+                    dObj["timeZone"] = JsonValue.CreateStringValue("UTC");
+                    payload["dueDateTime"] = dObj;
+                }
 
                 string url = "https://graph.microsoft.com/v1.0/me/todo/lists/" + Uri.EscapeDataString(listId) + "/tasks";
                 using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, url))
@@ -970,6 +1022,26 @@ namespace MetroWorkspaceW10M.Services
             catch (Exception ex)
             {
                 return "OneDrive upload error: " + ex.Message;
+            }
+        }
+
+        public async Task<bool> DeleteOneDriveItemAsync(AccountConfig acc, string clientId, string itemId)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId)) return false;
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Delete, "https://graph.microsoft.com/v1.0/me/drive/items/" + Uri.EscapeDataString(itemId)))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                using (HttpResponseMessage resp = await _http.SendAsync(req)) { return resp.IsSuccessStatusCode; }
+            }
+        }
+
+        public async Task<bool> DeleteOneNotePageAsync(AccountConfig acc, string clientId, string pageId)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId)) return false;
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Delete, "https://graph.microsoft.com/v1.0/me/onenote/pages/" + Uri.EscapeDataString(pageId)))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                using (HttpResponseMessage resp = await _http.SendAsync(req)) { return resp.IsSuccessStatusCode; }
             }
         }
 

@@ -50,7 +50,7 @@
                 <Border x:Name="EyebrowAccentDot" Width="8" Height="8" Background="#FF00ABA9" Margin="0,0,8,0" VerticalAlignment="Center" />
                 <TextBlock x:Name="HeaderTitle" Text="METRO WORKSPACE" FontSize="12" FontWeight="Bold" Foreground="#FFFFFFFF" CharacterSpacing="140" VerticalAlignment="Center" />
             </StackPanel>
-            <TextBlock x:Name="HeaderTelemetry" Grid.Column="1" Text="W10M  v0.0.7" FontFamily="Consolas" FontSize="11" Foreground="#FF00ABA9" VerticalAlignment="Center" />
+            <TextBlock x:Name="HeaderTelemetry" Grid.Column="1" Text="W10M  v0.0.8" FontFamily="Consolas" FontSize="11" Foreground="#FF00ABA9" VerticalAlignment="Center" />
         </Grid>
 
         <!-- METRO LIVE STATUS / TOAST STRIP -->
@@ -199,10 +199,17 @@
                         <StackPanel x:Name="AccountFilterStrip" Orientation="Horizontal" Margin="0,4,0,6" />
                     </ScrollViewer>
 
-                    <!-- Folder Strip -->
-                    <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
-                        <StackPanel x:Name="FolderStrip" Orientation="Horizontal" Margin="0,0,0,8" />
-                    </ScrollViewer>
+                    <!-- Folder Strip + Mark All Read -->
+                    <Grid Grid.Row="1" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="FolderStrip" Orientation="Horizontal" />
+                        </ScrollViewer>
+                        <Button x:Name="MarkAllReadBtn" Grid.Column="1" Content="ALL READ" Click="MarkAllReadBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="8,4" Margin="6,0,0,0" />
+                    </Grid>
 
                     <!-- Collapsible Search Bar -->
                     <Border x:Name="MailSearchBar" Grid.Row="2" Visibility="Collapsed" Background="#FF111111" BorderBrush="#FF00ABA9" BorderThickness="0,0,0,2" Padding="8,6" Margin="0,0,0,8">
@@ -230,14 +237,27 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <Grid Grid.Row="0" Margin="0,4,0,10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBox x:Name="PeopleSearchBox" Grid.Column="0" PlaceholderText="Filter contacts..." TextChanged="PeopleSearchBox_TextChanged" FontSize="13" />
-                        <Button x:Name="ExportLumiaContactsBtn" Grid.Column="1" Content="SYNC TO LUMIA" Click="ExportLumiaContactsBtn_Click" Style="{StaticResource MetroOutlineBtn}" Margin="6,0,0,0" Padding="10,6" />
-                    </Grid>
+                    <StackPanel Grid.Row="0" Margin="0,4,0,10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="PeopleSearchBox" Grid.Column="0" PlaceholderText="Filter contacts..." TextChanged="PeopleSearchBox_TextChanged" FontSize="13" />
+                            <Button x:Name="ToggleNewContactBtn" Grid.Column="1" Content="+ NEW" Click="ToggleNewContactBtn_Click" Style="{StaticResource MetroSolidBtn}" Margin="6,0,0,0" Padding="10,6" />
+                            <Button x:Name="ExportLumiaContactsBtn" Grid.Column="2" Content="TO LUMIA" Click="ExportLumiaContactsBtn_Click" Style="{StaticResource MetroOutlineBtn}" Margin="6,0,0,0" Padding="10,6" />
+                        </Grid>
+                        <Border x:Name="NewContactForm" Visibility="Collapsed" Background="#FF111111" BorderBrush="#FF00ABA9" BorderThickness="2,0,0,0" Padding="10" Margin="0,8,0,0">
+                            <StackPanel>
+                                <TextBox x:Name="ContactNameBox" PlaceholderText="Full name" Margin="0,0,0,6" />
+                                <TextBox x:Name="ContactEmailBox" PlaceholderText="Email (optional)" Margin="0,0,0,6" />
+                                <TextBox x:Name="ContactPhoneBox" PlaceholderText="Phone (optional)" Margin="0,0,0,6" />
+                                <TextBox x:Name="ContactCompanyBox" PlaceholderText="Company (optional)" Margin="0,0,0,8" />
+                                <Button x:Name="SaveContactBtn" Content="SAVE CONTACT" Click="SaveContactBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                         <StackPanel x:Name="PeopleListPanel" Margin="0,0,0,18" />
                     </ScrollViewer>
@@ -256,9 +276,11 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="CalendarHeaderDate" Text="ALL EVENTS (PAST &amp; UPCOMING)" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" VerticalAlignment="Center" />
-                            <Button x:Name="ToggleNewEventBtn" Grid.Column="1" Content="+ NEW EVENT" Click="ToggleNewEventBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="10,5" />
+                            <TextBlock x:Name="CalendarHeaderDate" Text="UPCOMING EVENTS" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" VerticalAlignment="Center" />
+                            <Button x:Name="CalRangeToggleBtn" Grid.Column="1" Content="ALL TIME" Click="CalRangeToggleBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="8,5" Margin="0,0,6,0" />
+                            <Button x:Name="ToggleNewEventBtn" Grid.Column="2" Content="+ NEW" Click="ToggleNewEventBtn_Click" Style="{StaticResource MetroSolidBtn}" Padding="10,5" />
                         </Grid>
                         <Border x:Name="NewEventForm" Visibility="Collapsed" Background="#FF111111" BorderBrush="#FF00ABA9" BorderThickness="2,0,0,0" Padding="10" Margin="0,8,0,0">
                             <StackPanel>
@@ -267,11 +289,20 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="70" />
                                     </Grid.ColumnDefinitions>
                                     <TextBox x:Name="EventDateBox" Grid.Column="0" PlaceholderText="YYYY-MM-DD" Margin="0,0,4,0" />
-                                    <TextBox x:Name="EventTimeBox" Grid.Column="1" PlaceholderText="HH:mm (24h)" Margin="4,0,0,0" />
+                                    <TextBox x:Name="EventTimeBox" Grid.Column="1" PlaceholderText="HH:mm" Margin="2,0,2,0" />
+                                    <TextBox x:Name="EventDurationBox" Grid.Column="2" Text="60" PlaceholderText="Min" Margin="4,0,0,0" />
                                 </Grid>
-                                <TextBox x:Name="EventLocationBox" PlaceholderText="Location (optional)" Margin="0,0,0,8" />
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="EventLocationBox" Grid.Column="0" PlaceholderText="Location (optional)" />
+                                    <CheckBox x:Name="EventAllDayCheck" Grid.Column="1" Content="All-Day" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                </Grid>
                                 <Button x:Name="SaveEventBtn" Content="SAVE EVENT (GOOGLE / OUTLOOK)" Click="SaveEventBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
                             </StackPanel>
                         </Border>
@@ -289,14 +320,26 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <Grid Grid.Row="0" Margin="0,4,0,10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBox x:Name="NewTaskBox" Grid.Column="0" PlaceholderText="Add a new task (Google / To Do)..." FontSize="13" />
-                        <Button x:Name="AddTaskBtn" Grid.Column="1" Content="+ ADD" Click="AddTaskBtn_Click" Style="{StaticResource MetroSolidBtn}" Margin="6,0,0,0" Padding="14,6" />
-                    </Grid>
+                    <StackPanel Grid.Row="0" Margin="0,4,0,10">
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="100" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="NewTaskBox" Grid.Column="0" PlaceholderText="Add a new task..." FontSize="13" />
+                            <TextBox x:Name="NewTaskDueBox" Grid.Column="1" PlaceholderText="Due YYYY-MM-DD" FontSize="11" Margin="6,0,0,0" />
+                            <Button x:Name="AddTaskBtn" Grid.Column="2" Content="+ ADD" Click="AddTaskBtn_Click" Style="{StaticResource MetroSolidBtn}" Margin="6,0,0,0" Padding="12,6" />
+                        </Grid>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="SWIPE RIGHT: DELETE  |  SWIPE LEFT: DONE" FontSize="10" Foreground="#FF888888" VerticalAlignment="Center" />
+                            <Button x:Name="HideDoneTasksBtn" Grid.Column="1" Content="HIDE DONE" Click="HideDoneTasksBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="8,4" />
+                        </Grid>
+                    </StackPanel>
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                         <StackPanel x:Name="TasksListPanel" Margin="0,0,0,18" />
                     </ScrollViewer>
@@ -317,7 +360,15 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <Button x:Name="DriveUpBtn" Grid.Column="0" Content="UP" Click="DriveUpBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="10,4" Margin="0,0,8,0" Visibility="Collapsed" />
-                            <TextBlock x:Name="DrivePathText" Grid.Column="1" Text="ONEDRIVE / ROOT" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="DrivePathText" Grid.Column="1" Text="CLOUD FILES / ROOT" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="DriveSearchBox" Grid.Column="0" PlaceholderText="Search Google Drive files &amp; Docs..." FontSize="13" />
+                            <Button x:Name="DriveSearchBtn" Grid.Column="1" Content="FIND" Click="DriveSearchBtn_Click" Style="{StaticResource MetroOutlineBtn}" Margin="6,0,0,0" Padding="10,6" />
                         </Grid>
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -334,7 +385,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="NewFolderNameBox" Grid.Column="0" PlaceholderText="New OneDrive folder name..." FontSize="13" />
+                                <TextBox x:Name="NewFolderNameBox" Grid.Column="0" PlaceholderText="New folder name..." FontSize="13" />
                                 <Button x:Name="CreateFolderBtn" Grid.Column="1" Content="CREATE" Click="CreateFolderBtn_Click" Style="{StaticResource MetroSolidBtn}" Margin="6,0,0,0" Padding="12,6" />
                             </Grid>
                         </Border>
@@ -358,14 +409,14 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="ONENOTE &amp; LOCAL NOTES" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" VerticalAlignment="Center" />
+                            <TextBlock Text="CLOUD &amp; LOCAL NOTES" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" VerticalAlignment="Center" />
                             <Button x:Name="ToggleNewNoteBtn" Grid.Column="1" Content="+ NEW NOTE" Click="ToggleNewNoteBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="10,5" />
                         </Grid>
                         <Border x:Name="NewNoteForm" Visibility="Collapsed" Background="#FF111111" BorderBrush="#FF7719AA" BorderThickness="2,0,0,0" Padding="10" Margin="0,8,0,0">
                             <StackPanel>
                                 <TextBox x:Name="NoteTitleBox" PlaceholderText="Note title" Margin="0,0,0,6" />
                                 <TextBox x:Name="NoteBodyBox" PlaceholderText="Write your note..." AcceptsReturn="True" TextWrapping="Wrap" Height="110" Margin="0,0,0,8" />
-                                <Button x:Name="SaveNoteBtn" Content="SAVE TO ONENOTE / LOCAL" Click="SaveNoteBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
+                                <Button x:Name="SaveNoteBtn" Content="SAVE TO CLOUD / LOCAL" Click="SaveNoteBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -495,7 +546,7 @@
                                     <Button x:Name="CopyLogBtn" Grid.Column="2" Content="COPY CONSOLE" Click="CopyLogBtn_Click" Style="{StaticResource MetroOutlineBtn}" HorizontalAlignment="Stretch" />
                                 </Grid>
                                 <Border Background="#FF000000" BorderBrush="#FF262626" BorderThickness="1" Padding="8">
-                                    <TextBlock x:Name="DiagLogText" Text="[READY] Metro Workspace v0.0.7.0 initialized." FontFamily="Consolas" FontSize="11" Foreground="#FF00E676" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="DiagLogText" Text="[READY] Metro Workspace v0.0.8.0 initialized." FontFamily="Consolas" FontSize="11" Foreground="#FF00E676" TextWrapping="Wrap" />
                                 </Border>
                             </StackPanel>
                         </Border>
