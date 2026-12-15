@@ -1,0 +1,407 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using MetroWorkspaceW10M.Models;
+using Windows.Data.Json;
+using Windows.Storage;
+
+namespace MetroWorkspaceW10M.Services
+{
+    public class StorageService
+    {
+        private const string StoreFileName = "metro_workspace_store_v1.json";
+        public WorkspaceStoreData Data { get; private set; }
+
+        public StorageService()
+        {
+            Data = new WorkspaceStoreData();
+        }
+
+        public async Task LoadAsync()
+        {
+            try
+            {
+                StorageFolder folder = ApplicationData.Current.LocalFolder;
+                IStorageItem item = await folder.TryGetItemAsync(StoreFileName);
+                if (item == null) return;
+                StorageFile file = item as StorageFile;
+                if (file == null) return;
+                string raw = await FileIO.ReadTextAsync(file);
+                if (string.IsNullOrWhiteSpace(raw)) return;
+
+                JsonObject root = JsonObject.Parse(raw);
+                WorkspaceStoreData loaded = new WorkspaceStoreData();
+
+                if (root.ContainsKey("settings") && root["settings"].ValueType == JsonValueType.Object)
+                {
+                    JsonObject s = root["settings"].GetObject();
+                    loaded.Settings.Theme = GetStr(s, "theme", "AMOLED Black");
+                    loaded.Settings.AccentHex = GetStr(s, "accentHex", "#0078D7");
+                    loaded.Settings.GoogleClientId = GetStr(s, "googleClientId", string.Empty);
+                    loaded.Settings.GoogleClientSecret = GetStr(s, "googleClientSecret", string.Empty);
+                    loaded.Settings.MicrosoftClientId = GetStr(s, "microsoftClientId", string.Empty);
+                    loaded.Settings.DefaultSyncDays = GetInt(s, "defaultSyncDays", 14);
+                    loaded.Settings.DefaultMaxMessages = GetInt(s, "defaultMaxMessages", 50);
+                    loaded.Settings.AutoRefreshMinutes = GetInt(s, "autoRefreshMinutes", 15);
+                    loaded.Settings.AutoLoadRemoteImages = GetBool(s, "autoLoadRemoteImages", true);
+                    loaded.Settings.ShowSnippets = GetBool(s, "showSnippets", true);
+                    loaded.Settings.CompactList = GetBool(s, "compactList", false);
+                    loaded.Settings.MarkReadOnOpen = GetBool(s, "markReadOnOpen", true);
+                    loaded.Settings.ConfirmBeforeDelete = GetBool(s, "confirmBeforeDelete", true);
+                    loaded.Settings.FontSize = GetStr(s, "fontSize", "Normal");
+                    loaded.Settings.DefaultSignature = GetStr(s, "defaultSignature", "Sent from Metro Workspace on Windows 10 Mobile");
+                }
+
+                if (root.ContainsKey("accounts") && root["accounts"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray arr = root["accounts"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject a = arr[i].GetObject();
+                        AccountConfig acc = new AccountConfig
+                        {
+                            Id = GetStr(a, "id", Guid.NewGuid().ToString("N")),
+                            DisplayName = GetStr(a, "displayName", string.Empty),
+                            Email = GetStr(a, "email", string.Empty),
+                            Provider = GetStr(a, "provider", "CustomImap"),
+                            ColorHex = GetStr(a, "colorHex", "#0078D7"),
+                            Protocol = GetStr(a, "protocol", "IMAP4"),
+                            IncomingHost = GetStr(a, "incomingHost", string.Empty),
+                            IncomingPort = GetInt(a, "incomingPort", 993),
+                            IncomingSsl = GetBool(a, "incomingSsl", true),
+                            OutgoingHost = GetStr(a, "outgoingHost", string.Empty),
+                            OutgoingPort = GetInt(a, "outgoingPort", 465),
+                            OutgoingSsl = GetBool(a, "outgoingSsl", true),
+                            OutgoingStartTls = GetBool(a, "outgoingStartTls", false),
+                            Username = GetStr(a, "username", string.Empty),
+                            Password = GetStr(a, "password", string.Empty),
+                            AccessToken = GetStr(a, "accessToken", string.Empty),
+                            RefreshToken = GetStr(a, "refreshToken", string.Empty),
+                            TokenExpiryUtcTicks = GetLong(a, "tokenExpiryUtcTicks", 0),
+                            SyncDays = GetInt(a, "syncDays", 14),
+                            MaxMessages = GetInt(a, "maxMessages", 50),
+                            SyncEmail = GetBool(a, "syncEmail", true),
+                            SyncContacts = GetBool(a, "syncContacts", true),
+                            SyncCalendar = GetBool(a, "syncCalendar", true),
+                            SyncTasks = GetBool(a, "syncTasks", true),
+                            Signature = GetStr(a, "signature", string.Empty),
+                            Enabled = GetBool(a, "enabled", true)
+                        };
+                        loaded.Accounts.Add(acc);
+                    }
+                }
+
+                if (root.ContainsKey("messages") && root["messages"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray arr = root["messages"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject m = arr[i].GetObject();
+                        loaded.Messages.Add(new MailMessageItem
+                        {
+                            Uid = GetStr(m, "uid", string.Empty),
+                            AccountId = GetStr(m, "accountId", string.Empty),
+                            AccountEmail = GetStr(m, "accountEmail", string.Empty),
+                            AccountColor = GetStr(m, "accountColor", "#0078D7"),
+                            Folder = GetStr(m, "folder", "INBOX"),
+                            From = GetStr(m, "from", string.Empty),
+                            To = GetStr(m, "to", string.Empty),
+                            Cc = GetStr(m, "cc", string.Empty),
+                            Subject = GetStr(m, "subject", "(No subject)"),
+                            DateText = GetStr(m, "dateText", string.Empty),
+                            DateUtcTicks = GetLong(m, "dateUtcTicks", 0),
+                            Snippet = GetStr(m, "snippet", string.Empty),
+                            BodyText = GetStr(m, "bodyText", string.Empty),
+                            BodyHtml = GetStr(m, "bodyHtml", string.Empty),
+                            IsRead = GetBool(m, "isRead", false),
+                            IsStarred = GetBool(m, "isStarred", false),
+                            HasAttachments = GetBool(m, "hasAttachments", false)
+                        });
+                    }
+                }
+
+                if (root.ContainsKey("contacts") && root["contacts"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray arr = root["contacts"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject c = arr[i].GetObject();
+                        loaded.Contacts.Add(new ContactItem
+                        {
+                            Id = GetStr(c, "id", string.Empty),
+                            AccountId = GetStr(c, "accountId", string.Empty),
+                            DisplayName = GetStr(c, "displayName", string.Empty),
+                            Email = GetStr(c, "email", string.Empty),
+                            Phone = GetStr(c, "phone", string.Empty),
+                            Organization = GetStr(c, "organization", string.Empty),
+                            Source = GetStr(c, "source", "Google")
+                        });
+                    }
+                }
+
+                if (root.ContainsKey("events") && root["events"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray arr = root["events"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject ev = arr[i].GetObject();
+                        loaded.Events.Add(new CalendarEventItem
+                        {
+                            Id = GetStr(ev, "id", string.Empty),
+                            AccountId = GetStr(ev, "accountId", string.Empty),
+                            Title = GetStr(ev, "title", "(Untitled Event)"),
+                            StartText = GetStr(ev, "startText", string.Empty),
+                            EndText = GetStr(ev, "endText", string.Empty),
+                            StartUtcTicks = GetLong(ev, "startUtcTicks", 0),
+                            Location = GetStr(ev, "location", string.Empty),
+                            Description = GetStr(ev, "description", string.Empty),
+                            IsAllDay = GetBool(ev, "isAllDay", false),
+                            Source = GetStr(ev, "source", "Google"),
+                            ColorHex = GetStr(ev, "colorHex", "#0078D7")
+                        });
+                    }
+                }
+
+                if (root.ContainsKey("tasks") && root["tasks"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray arr = root["tasks"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject tk = arr[i].GetObject();
+                        loaded.Tasks.Add(new TaskItem
+                        {
+                            Id = GetStr(tk, "id", string.Empty),
+                            AccountId = GetStr(tk, "accountId", string.Empty),
+                            ListId = GetStr(tk, "listId", "@default"),
+                            Title = GetStr(tk, "title", string.Empty),
+                            Notes = GetStr(tk, "notes", string.Empty),
+                            DueText = GetStr(tk, "dueText", string.Empty),
+                            IsCompleted = GetBool(tk, "isCompleted", false),
+                            Source = GetStr(tk, "source", "Google")
+                        });
+                    }
+                }
+
+                Data = loaded;
+            }
+            catch
+            {
+                Data = new WorkspaceStoreData();
+            }
+        }
+
+        public async Task SaveAsync()
+        {
+            try
+            {
+                JsonObject root = new JsonObject();
+
+                JsonObject s = new JsonObject();
+                s["theme"] = JsonValue.CreateStringValue(Data.Settings.Theme ?? "AMOLED Black");
+                s["accentHex"] = JsonValue.CreateStringValue(Data.Settings.AccentHex ?? "#0078D7");
+                s["googleClientId"] = JsonValue.CreateStringValue(Data.Settings.GoogleClientId ?? string.Empty);
+                s["googleClientSecret"] = JsonValue.CreateStringValue(Data.Settings.GoogleClientSecret ?? string.Empty);
+                s["microsoftClientId"] = JsonValue.CreateStringValue(Data.Settings.MicrosoftClientId ?? string.Empty);
+                s["defaultSyncDays"] = JsonValue.CreateNumberValue(Data.Settings.DefaultSyncDays);
+                s["defaultMaxMessages"] = JsonValue.CreateNumberValue(Data.Settings.DefaultMaxMessages);
+                s["autoRefreshMinutes"] = JsonValue.CreateNumberValue(Data.Settings.AutoRefreshMinutes);
+                s["autoLoadRemoteImages"] = JsonValue.CreateBooleanValue(Data.Settings.AutoLoadRemoteImages);
+                s["showSnippets"] = JsonValue.CreateBooleanValue(Data.Settings.ShowSnippets);
+                s["compactList"] = JsonValue.CreateBooleanValue(Data.Settings.CompactList);
+                s["markReadOnOpen"] = JsonValue.CreateBooleanValue(Data.Settings.MarkReadOnOpen);
+                s["confirmBeforeDelete"] = JsonValue.CreateBooleanValue(Data.Settings.ConfirmBeforeDelete);
+                s["fontSize"] = JsonValue.CreateStringValue(Data.Settings.FontSize ?? "Normal");
+                s["defaultSignature"] = JsonValue.CreateStringValue(Data.Settings.DefaultSignature ?? string.Empty);
+                root["settings"] = s;
+
+                JsonArray accArr = new JsonArray();
+                for (int i = 0; i < Data.Accounts.Count; i++)
+                {
+                    AccountConfig acc = Data.Accounts[i];
+                    JsonObject a = new JsonObject();
+                    a["id"] = JsonValue.CreateStringValue(acc.Id ?? string.Empty);
+                    a["displayName"] = JsonValue.CreateStringValue(acc.DisplayName ?? string.Empty);
+                    a["email"] = JsonValue.CreateStringValue(acc.Email ?? string.Empty);
+                    a["provider"] = JsonValue.CreateStringValue(acc.Provider ?? "CustomImap");
+                    a["colorHex"] = JsonValue.CreateStringValue(acc.ColorHex ?? "#0078D7");
+                    a["protocol"] = JsonValue.CreateStringValue(acc.Protocol ?? "IMAP4");
+                    a["incomingHost"] = JsonValue.CreateStringValue(acc.IncomingHost ?? string.Empty);
+                    a["incomingPort"] = JsonValue.CreateNumberValue(acc.IncomingPort);
+                    a["incomingSsl"] = JsonValue.CreateBooleanValue(acc.IncomingSsl);
+                    a["outgoingHost"] = JsonValue.CreateStringValue(acc.OutgoingHost ?? string.Empty);
+                    a["outgoingPort"] = JsonValue.CreateNumberValue(acc.OutgoingPort);
+                    a["outgoingSsl"] = JsonValue.CreateBooleanValue(acc.OutgoingSsl);
+                    a["outgoingStartTls"] = JsonValue.CreateBooleanValue(acc.OutgoingStartTls);
+                    a["username"] = JsonValue.CreateStringValue(acc.Username ?? string.Empty);
+                    a["password"] = JsonValue.CreateStringValue(acc.Password ?? string.Empty);
+                    a["accessToken"] = JsonValue.CreateStringValue(acc.AccessToken ?? string.Empty);
+                    a["refreshToken"] = JsonValue.CreateStringValue(acc.RefreshToken ?? string.Empty);
+                    a["tokenExpiryUtcTicks"] = JsonValue.CreateStringValue(acc.TokenExpiryUtcTicks.ToString());
+                    a["syncDays"] = JsonValue.CreateNumberValue(acc.SyncDays);
+                    a["maxMessages"] = JsonValue.CreateNumberValue(acc.MaxMessages);
+                    a["syncEmail"] = JsonValue.CreateBooleanValue(acc.SyncEmail);
+                    a["syncContacts"] = JsonValue.CreateBooleanValue(acc.SyncContacts);
+                    a["syncCalendar"] = JsonValue.CreateBooleanValue(acc.SyncCalendar);
+                    a["syncTasks"] = JsonValue.CreateBooleanValue(acc.SyncTasks);
+                    a["signature"] = JsonValue.CreateStringValue(acc.Signature ?? string.Empty);
+                    a["enabled"] = JsonValue.CreateBooleanValue(acc.Enabled);
+                    accArr.Add(a);
+                }
+                root["accounts"] = accArr;
+
+                // Cap persisted messages at 400 to keep Lumia 930 fast and light
+                JsonArray msgArr = new JsonArray();
+                int msgCap = Math.Min(400, Data.Messages.Count);
+                for (int i = 0; i < msgCap; i++)
+                {
+                    MailMessageItem m = Data.Messages[i];
+                    JsonObject jo = new JsonObject();
+                    jo["uid"] = JsonValue.CreateStringValue(m.Uid ?? string.Empty);
+                    jo["accountId"] = JsonValue.CreateStringValue(m.AccountId ?? string.Empty);
+                    jo["accountEmail"] = JsonValue.CreateStringValue(m.AccountEmail ?? string.Empty);
+                    jo["accountColor"] = JsonValue.CreateStringValue(m.AccountColor ?? "#0078D7");
+                    jo["folder"] = JsonValue.CreateStringValue(m.Folder ?? "INBOX");
+                    jo["from"] = JsonValue.CreateStringValue(m.From ?? string.Empty);
+                    jo["to"] = JsonValue.CreateStringValue(m.To ?? string.Empty);
+                    jo["cc"] = JsonValue.CreateStringValue(m.Cc ?? string.Empty);
+                    jo["subject"] = JsonValue.CreateStringValue(m.Subject ?? string.Empty);
+                    jo["dateText"] = JsonValue.CreateStringValue(m.DateText ?? string.Empty);
+                    jo["dateUtcTicks"] = JsonValue.CreateStringValue(m.DateUtcTicks.ToString());
+                    jo["snippet"] = JsonValue.CreateStringValue(m.Snippet ?? string.Empty);
+                    string bText = m.BodyText ?? string.Empty;
+                    if (bText.Length > 12000) bText = bText.Substring(0, 12000);
+                    string bHtml = m.BodyHtml ?? string.Empty;
+                    if (bHtml.Length > 32000) bHtml = bHtml.Substring(0, 32000);
+                    jo["bodyText"] = JsonValue.CreateStringValue(bText);
+                    jo["bodyHtml"] = JsonValue.CreateStringValue(bHtml);
+                    jo["isRead"] = JsonValue.CreateBooleanValue(m.IsRead);
+                    jo["isStarred"] = JsonValue.CreateBooleanValue(m.IsStarred);
+                    jo["hasAttachments"] = JsonValue.CreateBooleanValue(m.HasAttachments);
+                    msgArr.Add(jo);
+                }
+                root["messages"] = msgArr;
+
+                JsonArray conArr = new JsonArray();
+                int conCap = Math.Min(1000, Data.Contacts.Count);
+                for (int i = 0; i < conCap; i++)
+                {
+                    ContactItem c = Data.Contacts[i];
+                    JsonObject jo = new JsonObject();
+                    jo["id"] = JsonValue.CreateStringValue(c.Id ?? string.Empty);
+                    jo["accountId"] = JsonValue.CreateStringValue(c.AccountId ?? string.Empty);
+                    jo["displayName"] = JsonValue.CreateStringValue(c.DisplayName ?? string.Empty);
+                    jo["email"] = JsonValue.CreateStringValue(c.Email ?? string.Empty);
+                    jo["phone"] = JsonValue.CreateStringValue(c.Phone ?? string.Empty);
+                    jo["organization"] = JsonValue.CreateStringValue(c.Organization ?? string.Empty);
+                    jo["source"] = JsonValue.CreateStringValue(c.Source ?? "Google");
+                    conArr.Add(jo);
+                }
+                root["contacts"] = conArr;
+
+                JsonArray evArr = new JsonArray();
+                int evCap = Math.Min(300, Data.Events.Count);
+                for (int i = 0; i < evCap; i++)
+                {
+                    CalendarEventItem ev = Data.Events[i];
+                    JsonObject jo = new JsonObject();
+                    jo["id"] = JsonValue.CreateStringValue(ev.Id ?? string.Empty);
+                    jo["accountId"] = JsonValue.CreateStringValue(ev.AccountId ?? string.Empty);
+                    jo["title"] = JsonValue.CreateStringValue(ev.Title ?? string.Empty);
+                    jo["startText"] = JsonValue.CreateStringValue(ev.StartText ?? string.Empty);
+                    jo["endText"] = JsonValue.CreateStringValue(ev.EndText ?? string.Empty);
+                    jo["startUtcTicks"] = JsonValue.CreateStringValue(ev.StartUtcTicks.ToString());
+                    jo["location"] = JsonValue.CreateStringValue(ev.Location ?? string.Empty);
+                    jo["description"] = JsonValue.CreateStringValue(ev.Description ?? string.Empty);
+                    jo["isAllDay"] = JsonValue.CreateBooleanValue(ev.IsAllDay);
+                    jo["source"] = JsonValue.CreateStringValue(ev.Source ?? "Google");
+                    jo["colorHex"] = JsonValue.CreateStringValue(ev.ColorHex ?? "#0078D7");
+                    evArr.Add(jo);
+                }
+                root["events"] = evArr;
+
+                JsonArray tkArr = new JsonArray();
+                int tkCap = Math.Min(300, Data.Tasks.Count);
+                for (int i = 0; i < tkCap; i++)
+                {
+                    TaskItem tk = Data.Tasks[i];
+                    JsonObject jo = new JsonObject();
+                    jo["id"] = JsonValue.CreateStringValue(tk.Id ?? string.Empty);
+                    jo["accountId"] = JsonValue.CreateStringValue(tk.AccountId ?? string.Empty);
+                    jo["listId"] = JsonValue.CreateStringValue(tk.ListId ?? "@default");
+                    jo["title"] = JsonValue.CreateStringValue(tk.Title ?? string.Empty);
+                    jo["notes"] = JsonValue.CreateStringValue(tk.Notes ?? string.Empty);
+                    jo["dueText"] = JsonValue.CreateStringValue(tk.DueText ?? string.Empty);
+                    jo["isCompleted"] = JsonValue.CreateBooleanValue(tk.IsCompleted);
+                    jo["source"] = JsonValue.CreateStringValue(tk.Source ?? "Google");
+                    tkArr.Add(jo);
+                }
+                root["tasks"] = tkArr;
+
+                StorageFolder folder = ApplicationData.Current.LocalFolder;
+                StorageFile file = await folder.CreateFileAsync(StoreFileName, CreationCollisionOption.ReplaceExisting);
+                await FileIO.WriteTextAsync(file, root.Stringify());
+            }
+            catch { }
+        }
+
+        public async Task<long> GetCacheSizeBytesAsync()
+        {
+            try
+            {
+                StorageFolder folder = ApplicationData.Current.LocalFolder;
+                IStorageItem item = await folder.TryGetItemAsync(StoreFileName);
+                if (item != null)
+                {
+                    var props = await item.GetBasicPropertiesAsync();
+                    return (long)props.Size;
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        public async Task ClearCachedContentAsync()
+        {
+            Data.Messages.Clear();
+            Data.Contacts.Clear();
+            Data.Events.Clear();
+            Data.Tasks.Clear();
+            await SaveAsync();
+        }
+
+        private static string GetStr(JsonObject o, string key, string defVal)
+        {
+            if (o.ContainsKey(key) && o[key].ValueType == JsonValueType.String) return o[key].GetString();
+            return defVal;
+        }
+
+        private static int GetInt(JsonObject o, string key, int defVal)
+        {
+            if (o.ContainsKey(key) && o[key].ValueType == JsonValueType.Number) return (int)o[key].GetNumber();
+            return defVal;
+        }
+
+        private static long GetLong(JsonObject o, string key, long defVal)
+        {
+            if (o.ContainsKey(key))
+            {
+                if (o[key].ValueType == JsonValueType.String)
+                {
+                    long v;
+                    if (long.TryParse(o[key].GetString(), out v)) return v;
+                }
+                else if (o[key].ValueType == JsonValueType.Number)
+                {
+                    return (long)o[key].GetNumber();
+                }
+            }
+            return defVal;
+        }
+
+        private static bool GetBool(JsonObject o, string key, bool defVal)
+        {
+            if (o.ContainsKey(key) && o[key].ValueType == JsonValueType.Boolean) return o[key].GetBoolean();
+            return defVal;
+        }
+    }
+}

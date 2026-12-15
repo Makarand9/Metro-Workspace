@@ -1,0 +1,748 @@
+using System;
+using System.Collections.Generic;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Threading.Tasks;
+using MetroWorkspaceW10M.Models;
+using Windows.ApplicationModel.Contacts;
+using Windows.Data.Json;
+
+namespace MetroWorkspaceW10M.Services
+{
+    public class GoogleTokenResult
+    {
+        public bool Success { get; set; }
+        public string AccessToken { get; set; }
+        public string RefreshToken { get; set; }
+        public int ExpiresInSeconds { get; set; }
+        public string ErrorMessage { get; set; }
+    }
+
+    public class GoogleWorkspaceService
+    {
+        private const string RedirectUri = "http://127.0.0.1";
+        private static readonly HttpClient _http = CreateClient();
+
+        private static HttpClient CreateClient()
+        {
+            HttpClient c = new HttpClient();
+            c.Timeout = TimeSpan.FromSeconds(30);
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.1");
+            return c;
+        }
+
+        public static string BuildAuthUrl(string clientId)
+        {
+            string scopes =
+                "https://www.googleapis.com/auth/gmail.modify " +
+                "https://www.googleapis.com/auth/contacts.readonly " +
+                "https://www.googleapis.com/auth/calendar " +
+                "https://www.googleapis.com/auth/tasks " +
+                "https://www.googleapis.com/auth/userinfo.email";
+
+            return "https://accounts.google.com/o/oauth2/v2/auth"
+                + "?client_id=" + Uri.EscapeDataString((clientId ?? string.Empty).Trim())
+                + "&redirect_uri=" + Uri.EscapeDataString(RedirectUri)
+                + "&response_type=code"
+                + "&access_type=offline"
+                + "&prompt=consent"
+                + "&scope=" + Uri.EscapeDataString(scopes);
+        }
+
+        public static string ExtractAuthCode(string rawInput)
+        {
+            if (string.IsNullOrWhiteSpace(rawInput)) return string.Empty;
+            string s = rawInput.Trim();
+            int idx = s.IndexOf("code=", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                string sub = s.Substring(idx + 5);
+                int amp = sub.IndexOf('&');
+                if (amp >= 0) sub = sub.Substring(0, amp);
+                int hash = sub.IndexOf('#');
+                if (hash >= 0) sub = sub.Substring(0, hash);
+                return Uri.UnescapeDataString(sub.Trim());
+            }
+            return s;
+        }
+
+        public async Task<GoogleTokenResult> ExchangeAuthCodeAsync(string clientId, string clientSecret, string codeOrUrl)
+        {
+            GoogleTokenResult res = new GoogleTokenResult();
+            string code = ExtractAuthCode(codeOrUrl);
+            if (string.IsNullOrWhiteSpace(code))
+            {
+                res.ErrorMessage = "Authorization code is empty.";
+                return res;
+            }
+            if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
+            {
+                res.ErrorMessage = "Enter Google Client ID and Client Secret in Settings -> OAuth Credentials first.";
+                return res;
+            }
+
+            try
+            {
+                List<KeyValuePair<string, string>> form = new List<KeyValuePair<string, string>>
+                {
+                    new KeyValuePair<string, string>("code", code),
+                    new KeyValuePair<string, string>("client_id", clientId.Trim()),
+                    new KeyValuePair<string, string>("client_secret", clientSecret.Trim()),
+                    new KeyValuePair<string, string>("redirect_uri", RedirectUri),
+                    new KeyValuePair<string, string>("grant_type", "authorization_code")
+                };
+
+                using (HttpResponseMessage resp = await _http.PostAsync("https://oauth2.googleapis.com/token", new FormUrlEncodedContent(form)))
+                {
+                    string body = await resp.Content.ReadAsStringAsync();
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        res.ErrorMessage = "Token exchange failed (" + (int)resp.StatusCode + "): " + TrimErr(body);
+                        return res;
+                    }
+                    JsonObject jo = JsonObject.Parse(body);
+                    res.AccessToken = GetStr(jo, "access_token", string.Empty);
+                    res.RefreshToken = GetStr(jo, "refresh_token", string.Empty);
+                    res.ExpiresInSeconds = GetInt(jo, "expires_in", 3600);
+                    res.Success = !string.IsNullOrEmpty(res.AccessToken);
+                    if (!res.Success) res.ErrorMessage = "Google returned no access token.";
+                    return res;
+                }
+            }
+            catch (Exception ex)
+            {
+                res.ErrorMessage = "OAuth exchange error: " + ex.Message;
+                return res;
+            }
+        }
+
+        public async Task<bool> EnsureValidTokenAsync(AccountConfig acc, string clientId, string clientSecret)
+        {
+            if (acc == null) return false;
+            if (!string.IsNullOrEmpty(acc.AccessToken) && acc.TokenExpiryUtcTicks > DateTime.UtcNow.AddMinutes(2).Ticks)
+            {
+                return true;
+            }
+            if (string.IsNullOrEmpty(acc.RefreshToken) || string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
+            {
+                return !string.IsNullOrEmpty(acc.AccessToken);
+            }
+
+            try
+            {
+                List<KeyValuePair<string, string>> form = new List<KeyValuePair<string, string>>
+                {
+                    new KeyValuePair<string, string>("refresh_token", acc.RefreshToken),
+                    new KeyValuePair<string, string>("client_id", clientId.Trim()),
+                    new KeyValuePair<string, string>("client_secret", clientSecret.Trim()),
+                    new KeyValuePair<string, string>("grant_type", "refresh_token")
+                };
+
+                using (HttpResponseMessage resp = await _http.PostAsync("https://oauth2.googleapis.com/token", new FormUrlEncodedContent(form)))
+                {
+                    if (!resp.IsSuccessStatusCode) return false;
+                    string body = await resp.Content.ReadAsStringAsync();
+                    JsonObject jo = JsonObject.Parse(body);
+                    string tok = GetStr(jo, "access_token", string.Empty);
+                    int exp = GetInt(jo, "expires_in", 3600);
+                    if (!string.IsNullOrEmpty(tok))
+                    {
+                        acc.AccessToken = tok;
+                        acc.TokenExpiryUtcTicks = DateTime.UtcNow.AddSeconds(exp).Ticks;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public async Task<string> FetchUserEmailAsync(string accessToken)
+        {
+            try
+            {
+                string json = await GetJsonAsync("https://gmail.googleapis.com/gmail/v1/users/me/profile", accessToken);
+                if (!string.IsNullOrEmpty(json))
+                {
+                    JsonObject jo = JsonObject.Parse(json);
+                    string email = GetStr(jo, "emailAddress", string.Empty);
+                    if (!string.IsNullOrEmpty(email)) return email;
+                }
+            }
+            catch { }
+            return string.Empty;
+        }
+
+        public async Task<List<MailMessageItem>> FetchMessagesAsync(AccountConfig acc, string clientId, string clientSecret, string folder, string searchQuery, int maxResults)
+        {
+            List<MailMessageItem> list = new List<MailMessageItem>();
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
+
+            int cap = Math.Max(5, Math.Min(60, maxResults));
+            StringBuilder url = new StringBuilder("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=" + cap);
+
+            string label = MapFolderToGmailLabel(folder);
+            if (!string.IsNullOrEmpty(label))
+            {
+                url.Append("&labelIds=").Append(Uri.EscapeDataString(label));
+            }
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                url.Append("&q=").Append(Uri.EscapeDataString(searchQuery.Trim()));
+            }
+
+            string listJson = await GetJsonAsync(url.ToString(), acc.AccessToken);
+            if (string.IsNullOrEmpty(listJson)) return list;
+
+            JsonObject root = JsonObject.Parse(listJson);
+            if (!root.ContainsKey("messages") || root["messages"].ValueType != JsonValueType.Array) return list;
+
+            JsonArray arr = root["messages"].GetArray();
+            int fetchCount = Math.Min(arr.Count, cap);
+            for (int i = 0; i < fetchCount; i++)
+            {
+                JsonObject stub = arr[i].GetObject();
+                string msgId = GetStr(stub, "id", string.Empty);
+                if (string.IsNullOrEmpty(msgId)) continue;
+
+                try
+                {
+                    string detailUrl = "https://gmail.googleapis.com/gmail/v1/users/me/messages/" + Uri.EscapeDataString(msgId) + "?format=full";
+                    string detailJson = await GetJsonAsync(detailUrl, acc.AccessToken);
+                    if (string.IsNullOrEmpty(detailJson)) continue;
+                    MailMessageItem item = ParseGmailMessage(detailJson, acc, folder);
+                    if (item != null) list.Add(item);
+                }
+                catch { }
+            }
+            return list;
+        }
+
+        public async Task<string> SendMessageAsync(AccountConfig acc, string clientId, string clientSecret, string to, string cc, string subject, string body)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired. Re-authenticate in Accounts.";
+
+            StringBuilder mime = new StringBuilder();
+            mime.Append("From: ").Append(acc.Email).Append("\r\n");
+            mime.Append("To: ").Append(to).Append("\r\n");
+            if (!string.IsNullOrWhiteSpace(cc)) mime.Append("Cc: ").Append(cc).Append("\r\n");
+            mime.Append("Subject: ").Append(subject).Append("\r\n");
+            mime.Append("MIME-Version: 1.0\r\n");
+            mime.Append("Content-Type: text/plain; charset=\"UTF-8\"\r\n");
+            mime.Append("\r\n");
+            mime.Append(body ?? string.Empty);
+
+            string rawBase64Url = Convert.ToBase64String(Encoding.UTF8.GetBytes(mime.ToString()))
+                .Replace('+', '-').Replace('/', '_').TrimEnd('=');
+
+            JsonObject payload = new JsonObject();
+            payload["raw"] = JsonValue.CreateStringValue(rawBase64Url);
+
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    if (resp.IsSuccessStatusCode) return string.Empty;
+                    string err = await resp.Content.ReadAsStringAsync();
+                    return "Gmail send failed (" + (int)resp.StatusCode + "): " + TrimErr(err);
+                }
+            }
+        }
+
+        public async Task<bool> ModifyMessageFlagsAsync(AccountConfig acc, string clientId, string clientSecret, string msgId, bool? markRead, bool? isStarred)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return false;
+            JsonArray addLabels = new JsonArray();
+            JsonArray removeLabels = new JsonArray();
+
+            if (markRead.HasValue)
+            {
+                if (markRead.Value) removeLabels.Add(JsonValue.CreateStringValue("UNREAD"));
+                else addLabels.Add(JsonValue.CreateStringValue("UNREAD"));
+            }
+            if (isStarred.HasValue)
+            {
+                if (isStarred.Value) addLabels.Add(JsonValue.CreateStringValue("STARRED"));
+                else removeLabels.Add(JsonValue.CreateStringValue("STARRED"));
+            }
+
+            JsonObject payload = new JsonObject();
+            payload["addLabelIds"] = addLabels;
+            payload["removeLabelIds"] = removeLabels;
+
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://gmail.googleapis.com/gmail/v1/users/me/messages/" + Uri.EscapeDataString(msgId) + "/modify"))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    return resp.IsSuccessStatusCode;
+                }
+            }
+        }
+
+        public async Task<bool> TrashMessageAsync(AccountConfig acc, string clientId, string clientSecret, string msgId)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return false;
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://gmail.googleapis.com/gmail/v1/users/me/messages/" + Uri.EscapeDataString(msgId) + "/trash"))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    return resp.IsSuccessStatusCode;
+                }
+            }
+        }
+
+        public async Task<List<ContactItem>> FetchContactsAsync(AccountConfig acc, string clientId, string clientSecret)
+        {
+            List<ContactItem> list = new List<ContactItem>();
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
+
+            string url = "https://people.googleapis.com/v1/people/me/connections?pageSize=250&personFields=names,emailAddresses,phoneNumbers,organizations";
+            string json = await GetJsonAsync(url, acc.AccessToken);
+            if (string.IsNullOrEmpty(json)) return list;
+
+            JsonObject root = JsonObject.Parse(json);
+            if (!root.ContainsKey("connections") || root["connections"].ValueType != JsonValueType.Array) return list;
+
+            JsonArray arr = root["connections"].GetArray();
+            for (int i = 0; i < arr.Count; i++)
+            {
+                JsonObject p = arr[i].GetObject();
+                ContactItem c = new ContactItem
+                {
+                    Id = GetStr(p, "resourceName", Guid.NewGuid().ToString("N")),
+                    AccountId = acc.Id,
+                    Source = "Google (" + acc.Email + ")"
+                };
+
+                if (p.ContainsKey("names") && p["names"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray names = p["names"].GetArray();
+                    if (names.Count > 0) c.DisplayName = GetStr(names[0].GetObject(), "displayName", string.Empty);
+                }
+                if (p.ContainsKey("emailAddresses") && p["emailAddresses"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray emails = p["emailAddresses"].GetArray();
+                    if (emails.Count > 0) c.Email = GetStr(emails[0].GetObject(), "value", string.Empty);
+                }
+                if (p.ContainsKey("phoneNumbers") && p["phoneNumbers"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray phones = p["phoneNumbers"].GetArray();
+                    if (phones.Count > 0) c.Phone = GetStr(phones[0].GetObject(), "value", string.Empty);
+                }
+                if (p.ContainsKey("organizations") && p["organizations"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray orgs = p["organizations"].GetArray();
+                    if (orgs.Count > 0) c.Organization = GetStr(orgs[0].GetObject(), "name", string.Empty);
+                }
+
+                if (string.IsNullOrWhiteSpace(c.DisplayName))
+                {
+                    c.DisplayName = !string.IsNullOrWhiteSpace(c.Email) ? c.Email : c.Phone;
+                }
+                if (!string.IsNullOrWhiteSpace(c.DisplayName)) list.Add(c);
+            }
+            return list;
+        }
+
+        public async Task<int> ExportContactsToLumiaAsync(List<ContactItem> contacts)
+        {
+            int exported = 0;
+            if (contacts == null || contacts.Count == 0) return 0;
+            try
+            {
+                ContactStore store = await ContactManager.RequestStoreAsync(ContactStoreAccessType.AppContactsReadWrite);
+                if (store == null) return 0;
+
+                IReadOnlyList<ContactList> lists = await store.FindContactListsAsync();
+                ContactList targetList = null;
+                for (int i = 0; i < lists.Count; i++)
+                {
+                    if (string.Equals(lists[i].DisplayName, "Metro Workspace", StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetList = lists[i];
+                        break;
+                    }
+                }
+                if (targetList == null)
+                {
+                    targetList = await store.CreateContactListAsync("Metro Workspace");
+                }
+
+                for (int i = 0; i < contacts.Count; i++)
+                {
+                    ContactItem item = contacts[i];
+                    if (string.IsNullOrWhiteSpace(item.DisplayName)) continue;
+                    Contact native = new Contact();
+                    native.FirstName = item.DisplayName;
+                    if (!string.IsNullOrWhiteSpace(item.Email))
+                    {
+                        native.Emails.Add(new ContactEmail { Address = item.Email, Kind = ContactEmailKind.Personal });
+                    }
+                    if (!string.IsNullOrWhiteSpace(item.Phone))
+                    {
+                        native.Phones.Add(new ContactPhone { Number = item.Phone, Kind = ContactPhoneKind.Mobile });
+                    }
+                    await targetList.SaveContactAsync(native);
+                    exported++;
+                }
+            }
+            catch { }
+            return exported;
+        }
+
+        public async Task<List<CalendarEventItem>> FetchCalendarEventsAsync(AccountConfig acc, string clientId, string clientSecret, int daysAhead)
+        {
+            List<CalendarEventItem> list = new List<CalendarEventItem>();
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
+
+            string timeMin = DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            string timeMax = DateTime.UtcNow.AddDays(Math.Max(7, daysAhead)).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            string url = "https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=100"
+                + "&timeMin=" + Uri.EscapeDataString(timeMin)
+                + "&timeMax=" + Uri.EscapeDataString(timeMax);
+
+            string json = await GetJsonAsync(url, acc.AccessToken);
+            if (string.IsNullOrEmpty(json)) return list;
+
+            JsonObject root = JsonObject.Parse(json);
+            if (!root.ContainsKey("items") || root["items"].ValueType != JsonValueType.Array) return list;
+
+            JsonArray arr = root["items"].GetArray();
+            for (int i = 0; i < arr.Count; i++)
+            {
+                JsonObject ev = arr[i].GetObject();
+                CalendarEventItem item = new CalendarEventItem
+                {
+                    Id = GetStr(ev, "id", Guid.NewGuid().ToString("N")),
+                    AccountId = acc.Id,
+                    Title = GetStr(ev, "summary", "(Untitled Event)"),
+                    Location = GetStr(ev, "location", string.Empty),
+                    Description = GetStr(ev, "description", string.Empty),
+                    Source = "Google",
+                    ColorHex = acc.ColorHex
+                };
+
+                if (ev.ContainsKey("start") && ev["start"].ValueType == JsonValueType.Object)
+                {
+                    JsonObject st = ev["start"].GetObject();
+                    string dt = GetStr(st, "dateTime", string.Empty);
+                    string dOnly = GetStr(st, "date", string.Empty);
+                    if (!string.IsNullOrEmpty(dt))
+                    {
+                        DateTimeOffset dto;
+                        if (DateTimeOffset.TryParse(dt, out dto))
+                        {
+                            item.StartUtcTicks = dto.UtcTicks;
+                            item.StartText = dto.ToLocalTime().ToString("ddd, MMM d  h:mm tt");
+                        }
+                        else item.StartText = dt;
+                    }
+                    else if (!string.IsNullOrEmpty(dOnly))
+                    {
+                        item.IsAllDay = true;
+                        DateTime d;
+                        if (DateTime.TryParse(dOnly, out d))
+                        {
+                            item.StartUtcTicks = d.ToUniversalTime().Ticks;
+                            item.StartText = d.ToString("ddd, MMM d") + " (All Day)";
+                        }
+                        else item.StartText = dOnly;
+                    }
+                }
+
+                if (ev.ContainsKey("end") && ev["end"].ValueType == JsonValueType.Object)
+                {
+                    JsonObject en = ev["end"].GetObject();
+                    string dt = GetStr(en, "dateTime", string.Empty);
+                    if (!string.IsNullOrEmpty(dt))
+                    {
+                        DateTimeOffset dto;
+                        if (DateTimeOffset.TryParse(dt, out dto)) item.EndText = dto.ToLocalTime().ToString("h:mm tt");
+                    }
+                }
+
+                list.Add(item);
+            }
+            return list;
+        }
+
+        public async Task<string> CreateCalendarEventAsync(AccountConfig acc, string clientId, string clientSecret, string title, DateTime startLocal, int durationMinutes, string location)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired.";
+            DateTimeOffset st = new DateTimeOffset(startLocal);
+            DateTimeOffset en = st.AddMinutes(Math.Max(15, durationMinutes));
+
+            JsonObject payload = new JsonObject();
+            payload["summary"] = JsonValue.CreateStringValue(title);
+            if (!string.IsNullOrWhiteSpace(location)) payload["location"] = JsonValue.CreateStringValue(location);
+
+            JsonObject sObj = new JsonObject();
+            sObj["dateTime"] = JsonValue.CreateStringValue(st.ToString("o"));
+            JsonObject eObj = new JsonObject();
+            eObj["dateTime"] = JsonValue.CreateStringValue(en.ToString("o"));
+            payload["start"] = sObj;
+            payload["end"] = eObj;
+
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://www.googleapis.com/calendar/v3/calendars/primary/events"))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    if (resp.IsSuccessStatusCode) return string.Empty;
+                    string err = await resp.Content.ReadAsStringAsync();
+                    return "Calendar add failed (" + (int)resp.StatusCode + "): " + TrimErr(err);
+                }
+            }
+        }
+
+        public async Task<List<TaskItem>> FetchTasksAsync(AccountConfig acc, string clientId, string clientSecret)
+        {
+            List<TaskItem> list = new List<TaskItem>();
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
+
+            string json = await GetJsonAsync("https://tasks.googleapis.com/tasks/v1/lists/@default/tasks?showCompleted=true&maxResults=100", acc.AccessToken);
+            if (string.IsNullOrEmpty(json)) return list;
+
+            JsonObject root = JsonObject.Parse(json);
+            if (!root.ContainsKey("items") || root["items"].ValueType != JsonValueType.Array) return list;
+
+            JsonArray arr = root["items"].GetArray();
+            for (int i = 0; i < arr.Count; i++)
+            {
+                JsonObject t = arr[i].GetObject();
+                string title = GetStr(t, "title", string.Empty);
+                if (string.IsNullOrWhiteSpace(title)) continue;
+                string status = GetStr(t, "status", "needsAction");
+                string due = GetStr(t, "due", string.Empty);
+                string dueText = string.Empty;
+                if (!string.IsNullOrEmpty(due))
+                {
+                    DateTimeOffset dto;
+                    if (DateTimeOffset.TryParse(due, out dto)) dueText = dto.ToLocalTime().ToString("MMM d");
+                }
+                list.Add(new TaskItem
+                {
+                    Id = GetStr(t, "id", Guid.NewGuid().ToString("N")),
+                    AccountId = acc.Id,
+                    ListId = "@default",
+                    Title = title,
+                    Notes = GetStr(t, "notes", string.Empty),
+                    DueText = dueText,
+                    IsCompleted = string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase),
+                    Source = "Google"
+                });
+            }
+            return list;
+        }
+
+        public async Task<string> AddTaskAsync(AccountConfig acc, string clientId, string clientSecret, string title, string notes)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired.";
+            JsonObject payload = new JsonObject();
+            payload["title"] = JsonValue.CreateStringValue(title);
+            if (!string.IsNullOrWhiteSpace(notes)) payload["notes"] = JsonValue.CreateStringValue(notes);
+
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks"))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    if (resp.IsSuccessStatusCode) return string.Empty;
+                    string err = await resp.Content.ReadAsStringAsync();
+                    return "Task add failed (" + (int)resp.StatusCode + "): " + TrimErr(err);
+                }
+            }
+        }
+
+        public async Task<bool> ToggleTaskCompleteAsync(AccountConfig acc, string clientId, string clientSecret, TaskItem task)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return false;
+            JsonObject payload = new JsonObject();
+            payload["id"] = JsonValue.CreateStringValue(task.Id);
+            payload["title"] = JsonValue.CreateStringValue(task.Title);
+            payload["status"] = JsonValue.CreateStringValue(task.IsCompleted ? "completed" : "needsAction");
+
+            using (HttpRequestMessage req = new HttpRequestMessage(new HttpMethod("PATCH"), "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks/" + Uri.EscapeDataString(task.Id)))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    return resp.IsSuccessStatusCode;
+                }
+            }
+        }
+
+        private static MailMessageItem ParseGmailMessage(string json, AccountConfig acc, string folder)
+        {
+            JsonObject jo = JsonObject.Parse(json);
+            MailMessageItem msg = new MailMessageItem
+            {
+                Uid = GetStr(jo, "id", string.Empty),
+                AccountId = acc.Id,
+                AccountEmail = acc.Email,
+                AccountColor = acc.ColorHex,
+                Folder = string.IsNullOrEmpty(folder) ? "INBOX" : folder,
+                Snippet = System.Net.WebUtility.HtmlDecode(GetStr(jo, "snippet", string.Empty)),
+                IsRead = true,
+                IsStarred = false
+            };
+
+            string internalDate = GetStr(jo, "internalDate", string.Empty);
+            long ms;
+            if (long.TryParse(internalDate, out ms))
+            {
+                DateTimeOffset dto = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+                msg.DateUtcTicks = dto.UtcTicks;
+                msg.DateText = FormatShortDate(dto.ToLocalTime());
+            }
+
+            if (jo.ContainsKey("labelIds") && jo["labelIds"].ValueType == JsonValueType.Array)
+            {
+                JsonArray labels = jo["labelIds"].GetArray();
+                for (int i = 0; i < labels.Count; i++)
+                {
+                    string lbl = labels[i].GetString();
+                    if (lbl == "UNREAD") msg.IsRead = false;
+                    if (lbl == "STARRED") msg.IsStarred = true;
+                }
+            }
+
+            if (jo.ContainsKey("payload") && jo["payload"].ValueType == JsonValueType.Object)
+            {
+                JsonObject payload = jo["payload"].GetObject();
+                if (payload.ContainsKey("headers") && payload["headers"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray hdrs = payload["headers"].GetArray();
+                    for (int i = 0; i < hdrs.Count; i++)
+                    {
+                        JsonObject h = hdrs[i].GetObject();
+                        string name = GetStr(h, "name", string.Empty);
+                        string val = GetStr(h, "value", string.Empty);
+                        if (string.Equals(name, "From", StringComparison.OrdinalIgnoreCase)) msg.From = val;
+                        else if (string.Equals(name, "To", StringComparison.OrdinalIgnoreCase)) msg.To = val;
+                        else if (string.Equals(name, "Cc", StringComparison.OrdinalIgnoreCase)) msg.Cc = val;
+                        else if (string.Equals(name, "Subject", StringComparison.OrdinalIgnoreCase)) msg.Subject = string.IsNullOrWhiteSpace(val) ? "(No subject)" : val;
+                    }
+                }
+
+                string plain = string.Empty;
+                string html = string.Empty;
+                bool hasAtt = false;
+                ExtractGmailParts(payload, ref plain, ref html, ref hasAtt);
+                msg.BodyText = !string.IsNullOrEmpty(plain) ? plain : msg.Snippet;
+                msg.BodyHtml = html;
+                msg.HasAttachments = hasAtt;
+            }
+            return msg;
+        }
+
+        private static void ExtractGmailParts(JsonObject part, ref string plain, ref string html, ref bool hasAtt)
+        {
+            string mimeType = GetStr(part, "mimeType", string.Empty);
+            string filename = GetStr(part, "filename", string.Empty);
+            if (!string.IsNullOrEmpty(filename)) hasAtt = true;
+
+            if (part.ContainsKey("body") && part["body"].ValueType == JsonValueType.Object)
+            {
+                JsonObject bodyObj = part["body"].GetObject();
+                string data = GetStr(bodyObj, "data", string.Empty);
+                if (!string.IsNullOrEmpty(data))
+                {
+                    string decoded = DecodeBase64Url(data);
+                    if (mimeType.StartsWith("text/plain", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(plain))
+                    {
+                        plain = decoded;
+                    }
+                    else if (mimeType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(html))
+                    {
+                        html = decoded;
+                    }
+                }
+            }
+
+            if (part.ContainsKey("parts") && part["parts"].ValueType == JsonValueType.Array)
+            {
+                JsonArray parts = part["parts"].GetArray();
+                for (int i = 0; i < parts.Count; i++)
+                {
+                    if (parts[i].ValueType == JsonValueType.Object)
+                    {
+                        ExtractGmailParts(parts[i].GetObject(), ref plain, ref html, ref hasAtt);
+                    }
+                }
+            }
+        }
+
+        private static string DecodeBase64Url(string input)
+        {
+            try
+            {
+                string s = input.Replace('-', '+').Replace('_', '/');
+                int mod = s.Length % 4;
+                if (mod == 2) s += "==";
+                else if (mod == 3) s += "=";
+                byte[] bytes = Convert.FromBase64String(s);
+                return Encoding.UTF8.GetString(bytes);
+            }
+            catch { return string.Empty; }
+        }
+
+        private static string MapFolderToGmailLabel(string folder)
+        {
+            if (string.IsNullOrEmpty(folder) || folder == "INBOX") return "INBOX";
+            if (folder == "SENT") return "SENT";
+            if (folder == "STARRED") return "STARRED";
+            if (folder == "DRAFTS") return "DRAFT";
+            if (folder == "TRASH") return "TRASH";
+            return string.Empty; // ALL
+        }
+
+        private async Task<string> GetJsonAsync(string url, string accessToken)
+        {
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Get, url))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    if (!resp.IsSuccessStatusCode) return string.Empty;
+                    return await resp.Content.ReadAsStringAsync();
+                }
+            }
+        }
+
+        private static string FormatShortDate(DateTimeOffset local)
+        {
+            if (local.Date == DateTime.Now.Date) return local.ToString("h:mm tt");
+            if (local.Year == DateTime.Now.Year) return local.ToString("MMM d");
+            return local.ToString("dd/MM/yy");
+        }
+
+        private static string TrimErr(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "Unknown error";
+            string s = raw.Replace("\r", " ").Replace("\n", " ");
+            return s.Length > 180 ? s.Substring(0, 180) : s;
+        }
+
+        private static string GetStr(JsonObject o, string key, string defVal)
+        {
+            if (o.ContainsKey(key) && o[key].ValueType == JsonValueType.String) return o[key].GetString();
+            return defVal;
+        }
+
+        private static int GetInt(JsonObject o, string key, int defVal)
+        {
+            if (o.ContainsKey(key) && o[key].ValueType == JsonValueType.Number) return (int)o[key].GetNumber();
+            return defVal;
+        }
+    }
+}

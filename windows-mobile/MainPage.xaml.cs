@@ -1,0 +1,1494 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using MetroWorkspaceW10M.Models;
+using MetroWorkspaceW10M.Services;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
+using Windows.System;
+using Windows.UI;
+using Windows.UI.Core;
+using Windows.UI.Popups;
+using Windows.UI.Text;
+using Windows.UI.Xaml;
+using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Media;
+
+namespace MetroWorkspaceW10M
+{
+    public sealed partial class MainPage : Page
+    {
+        private readonly StorageService _storage = new StorageService();
+        private readonly GoogleWorkspaceService _google = new GoogleWorkspaceService();
+        private readonly MicrosoftGraphService _msGraph = new MicrosoftGraphService();
+        private readonly ImapPopSmtpService _imap = new ImapPopSmtpService();
+
+        private MetroPalette _palette;
+        private string _selectedAccountId = "ALL";
+        private string _selectedFolder = "INBOX";
+        private MailMessageItem _currentMessage;
+        private bool _readerHtmlMode = false;
+        private string _pendingMsDeviceCode = string.Empty;
+        private DispatcherTimer _autoSyncTimer;
+        private readonly List<string> _diagLog = new List<string>();
+
+        private static readonly string[] Folders = new string[] { "INBOX", "SENT", "STARRED", "DRAFTS", "TRASH", "ALL" };
+
+        public MainPage()
+        {
+            this.InitializeComponent();
+            this.Loaded += MainPage_Loaded;
+            SystemNavigationManager.GetForCurrentView().BackRequested += MainPage_BackRequested;
+        }
+
+        private async void MainPage_Loaded(object sender, RoutedEventArgs e)
+        {
+            await _storage.LoadAsync();
+            if (string.IsNullOrWhiteSpace(_storage.Data.Settings.AccentHex) || _storage.Data.Settings.AccentHex == "#0078D7")
+            {
+                _storage.Data.Settings.AccentHex = "#00ABA9";
+            }
+            Log("[INIT] Metro Workspace v0.0.2.0 (Lumia Metro Pivot UI) ready.");
+            ApplyTheme();
+            PopulateSettingsUi();
+            RebuildAccountFilters();
+            RebuildFolderStrip();
+            RenderAllHubs();
+            SetupAutoRefreshTimer();
+            await UpdateCacheSizeDisplayAsync();
+
+            if (_storage.Data.Accounts.Count > 0)
+            {
+                await SyncAllAsync(false);
+            }
+        }
+
+        private void MainPage_BackRequested(object sender, BackRequestedEventArgs e)
+        {
+            if (AccountOverlay.Visibility == Visibility.Visible)
+            {
+                AccountOverlay.Visibility = Visibility.Collapsed;
+                e.Handled = true;
+            }
+            else if (ComposeOverlay.Visibility == Visibility.Visible)
+            {
+                ComposeOverlay.Visibility = Visibility.Collapsed;
+                e.Handled = true;
+            }
+            else if (ReaderOverlay.Visibility == Visibility.Visible)
+            {
+                ReaderOverlay.Visibility = Visibility.Collapsed;
+                e.Handled = true;
+            }
+            else if (MainPivot.SelectedIndex != 0)
+            {
+                MainPivot.SelectedIndex = 0;
+                e.Handled = true;
+            }
+        }
+
+        private void Log(string msg)
+        {
+            string line = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg;
+            _diagLog.Insert(0, line);
+            if (_diagLog.Count > 60) _diagLog.RemoveAt(_diagLog.Count - 1);
+            if (DiagLogText != null)
+            {
+                DiagLogText.Text = string.Join("\n", _diagLog);
+            }
+        }
+
+        private void ShowStatus(string text, bool isBusy)
+        {
+            BusyBar.Visibility = isBusy ? Visibility.Visible : Visibility.Collapsed;
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                StatusBanner.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                StatusBannerText.Text = text;
+                StatusBanner.Visibility = Visibility.Visible;
+            }
+        }
+
+        private void ApplyTheme()
+        {
+            WorkspaceSettings s = _storage.Data.Settings;
+            _palette = ThemeService.GetPalette(s.Theme, s.AccentHex);
+            this.RequestedTheme = _palette.IsLight ? ElementTheme.Light : ElementTheme.Dark;
+            this.Background = _palette.BackgroundBrush;
+            RootGrid.Background = _palette.BackgroundBrush;
+            HeaderTitle.Foreground = _palette.TextPrimaryBrush;
+            HeaderTelemetry.Foreground = _palette.AccentBrush;
+            EyebrowAccentDot.Background = _palette.AccentBrush;
+            BusyBar.Foreground = _palette.AccentBrush;
+            StatusBanner.Background = _palette.SurfaceBrush;
+            StatusBanner.BorderBrush = _palette.AccentBrush;
+            StatusBannerText.Foreground = _palette.TextPrimaryBrush;
+            MetroAppBar.Background = _palette.SurfaceBrush;
+            MetroAppBar.BorderBrush = _palette.BorderBrush;
+            WideStatusTile.Background = _palette.SurfaceBrush;
+            WideStatusTile.BorderBrush = _palette.AccentBrush;
+            HubStatusHeadline.Foreground = _palette.TextPrimaryBrush;
+            HubStatusSub.Foreground = _palette.TextSecondaryBrush;
+            TileMailBtn.Background = _palette.AccentBrush;
+            HubComposeBtn.Background = _palette.AccentBrush;
+            AddAccountBtn.Background = _palette.AccentBrush;
+            SavePrefsBtn.Background = _palette.AccentBrush;
+            ReaderOverlay.Background = _palette.BackgroundBrush;
+            ComposeOverlay.Background = _palette.BackgroundBrush;
+            AccountOverlay.Background = _palette.BackgroundBrush;
+        }
+
+        private void SetupAutoRefreshTimer()
+        {
+            if (_autoSyncTimer != null)
+            {
+                _autoSyncTimer.Stop();
+                _autoSyncTimer = null;
+            }
+            int mins = _storage.Data.Settings.AutoRefreshMinutes;
+            if (mins > 0)
+            {
+                _autoSyncTimer = new DispatcherTimer();
+                _autoSyncTimer.Interval = TimeSpan.FromMinutes(mins);
+                _autoSyncTimer.Tick += async delegate { await SyncAllAsync(false); };
+                _autoSyncTimer.Start();
+            }
+        }
+
+        private void MainPivot_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (MainPivot.SelectedIndex == 5)
+            {
+                PopulateSettingsUi();
+            }
+        }
+
+        private void TileMailBtn_Click(object sender, RoutedEventArgs e) { MainPivot.SelectedIndex = 1; }
+        private void TilePeopleBtn_Click(object sender, RoutedEventArgs e) { MainPivot.SelectedIndex = 2; }
+        private void TileCalBtn_Click(object sender, RoutedEventArgs e) { MainPivot.SelectedIndex = 3; }
+        private void TileTasksBtn_Click(object sender, RoutedEventArgs e) { MainPivot.SelectedIndex = 4; }
+        private void HubOAuthBtn_Click(object sender, RoutedEventArgs e) { PopulateSettingsUi(); MainPivot.SelectedIndex = 5; }
+
+        private void SearchToggleBtn_Click(object sender, RoutedEventArgs e)
+        {
+            MainPivot.SelectedIndex = 1;
+            MailSearchBar.Visibility = (MailSearchBar.Visibility == Visibility.Visible) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private async void SyncNowBtn_Click(object sender, RoutedEventArgs e)
+        {
+            await SyncAllAsync(true);
+        }
+
+        private async void MailSearchGoBtn_Click(object sender, RoutedEventArgs e)
+        {
+            await SyncAllAsync(true, MailSearchBox.Text);
+        }
+
+        private async Task SyncAllAsync(bool userTriggered, string searchQuery = "")
+        {
+            if (_storage.Data.Accounts.Count == 0)
+            {
+                if (userTriggered) ShowStatus("No accounts linked yet. Tap ACCOUNT at bottom right or swipe to settings.", false);
+                return;
+            }
+
+            ShowStatus("Syncing Metro Workspace...", true);
+            Log("[SYNC] Starting sync (" + _storage.Data.Accounts.Count + " accounts, folder=" + _selectedFolder + ").");
+
+            List<MailMessageItem> freshMsgs = new List<MailMessageItem>();
+            List<ContactItem> freshContacts = new List<ContactItem>();
+            List<CalendarEventItem> freshEvents = new List<CalendarEventItem>();
+            List<TaskItem> freshTasks = new List<TaskItem>();
+
+            WorkspaceSettings s = _storage.Data.Settings;
+            int errors = 0;
+
+            for (int i = 0; i < _storage.Data.Accounts.Count; i++)
+            {
+                AccountConfig acc = _storage.Data.Accounts[i];
+                if (!acc.Enabled) continue;
+                int maxM = acc.MaxMessages > 0 ? acc.MaxMessages : s.DefaultMaxMessages;
+
+                try
+                {
+                    if (acc.Provider == "GoogleOAuth")
+                    {
+                        if (acc.SyncEmail)
+                        {
+                            List<MailMessageItem> m = await _google.FetchMessagesAsync(acc, s.GoogleClientId, s.GoogleClientSecret, _selectedFolder, searchQuery, maxM);
+                            freshMsgs.AddRange(m);
+                            Log("[OK] Gmail (" + acc.Email + "): " + m.Count + " messages.");
+                        }
+                        if (acc.SyncContacts && string.IsNullOrWhiteSpace(searchQuery))
+                        {
+                            List<ContactItem> c = await _google.FetchContactsAsync(acc, s.GoogleClientId, s.GoogleClientSecret);
+                            freshContacts.AddRange(c);
+                            Log("[OK] People (" + acc.Email + "): " + c.Count + " contacts.");
+                        }
+                        if (acc.SyncCalendar && string.IsNullOrWhiteSpace(searchQuery))
+                        {
+                            List<CalendarEventItem> ev = await _google.FetchCalendarEventsAsync(acc, s.GoogleClientId, s.GoogleClientSecret, 30);
+                            freshEvents.AddRange(ev);
+                            Log("[OK] Calendar (" + acc.Email + "): " + ev.Count + " events.");
+                        }
+                        if (acc.SyncTasks && string.IsNullOrWhiteSpace(searchQuery))
+                        {
+                            List<TaskItem> tk = await _google.FetchTasksAsync(acc, s.GoogleClientId, s.GoogleClientSecret);
+                            freshTasks.AddRange(tk);
+                            Log("[OK] Tasks (" + acc.Email + "): " + tk.Count + " tasks.");
+                        }
+                    }
+                    else if (acc.Provider == "MicrosoftGraph")
+                    {
+                        if (acc.SyncEmail)
+                        {
+                            List<MailMessageItem> m = await _msGraph.FetchMessagesAsync(acc, s.MicrosoftClientId, _selectedFolder, searchQuery, maxM);
+                            freshMsgs.AddRange(m);
+                            Log("[OK] Outlook (" + acc.Email + "): " + m.Count + " messages.");
+                        }
+                        if (acc.SyncContacts && string.IsNullOrWhiteSpace(searchQuery))
+                        {
+                            List<ContactItem> c = await _msGraph.FetchContactsAsync(acc, s.MicrosoftClientId);
+                            freshContacts.AddRange(c);
+                        }
+                        if (acc.SyncCalendar && string.IsNullOrWhiteSpace(searchQuery))
+                        {
+                            List<CalendarEventItem> ev = await _msGraph.FetchCalendarEventsAsync(acc, s.MicrosoftClientId, 30);
+                            freshEvents.AddRange(ev);
+                        }
+                    }
+                    else
+                    {
+                        if (acc.SyncEmail)
+                        {
+                            List<MailMessageItem> m = await _imap.FetchMessagesAsync(acc, _selectedFolder, maxM);
+                            if (!string.IsNullOrWhiteSpace(searchQuery))
+                            {
+                                string q = searchQuery.Trim().ToLowerInvariant();
+                                m = m.Where(x => (x.Subject ?? string.Empty).ToLowerInvariant().Contains(q)
+                                              || (x.From ?? string.Empty).ToLowerInvariant().Contains(q)
+                                              || (x.BodyText ?? string.Empty).ToLowerInvariant().Contains(q)).ToList();
+                            }
+                            freshMsgs.AddRange(m);
+                            Log("[OK] " + acc.Protocol + " (" + acc.Email + "): " + m.Count + " messages.");
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    errors++;
+                    Log("[ERR] " + acc.Email + ": " + ex.Message);
+                }
+            }
+
+            if (freshMsgs.Count > 0 || !string.IsNullOrWhiteSpace(searchQuery))
+            {
+                freshMsgs.Sort(delegate (MailMessageItem a, MailMessageItem b) { return b.DateUtcTicks.CompareTo(a.DateUtcTicks); });
+                _storage.Data.Messages = freshMsgs;
+            }
+            if (freshContacts.Count > 0)
+            {
+                freshContacts.Sort(delegate (ContactItem a, ContactItem b) { return string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase); });
+                _storage.Data.Contacts = freshContacts;
+            }
+            if (freshEvents.Count > 0)
+            {
+                freshEvents.Sort(delegate (CalendarEventItem a, CalendarEventItem b) { return a.StartUtcTicks.CompareTo(b.StartUtcTicks); });
+                _storage.Data.Events = freshEvents;
+            }
+            if (freshTasks.Count > 0)
+            {
+                _storage.Data.Tasks = freshTasks;
+            }
+
+            await _storage.SaveAsync();
+            await UpdateCacheSizeDisplayAsync();
+            RenderAllHubs();
+
+            if (errors > 0) ShowStatus("Sync finished with " + errors + " error(s). Check Settings console.", false);
+            else ShowStatus("Synced " + _storage.Data.Messages.Count + " mails, " + _storage.Data.Contacts.Count + " people, " + _storage.Data.Events.Count + " events.", false);
+        }
+
+        private void RenderAllHubs()
+        {
+            UpdateLiveTiles();
+            RenderMailList();
+            RenderPeopleList();
+            RenderCalendarList();
+            RenderTasksList();
+            RenderSettingsAccountsList();
+        }
+
+        private void UpdateLiveTiles()
+        {
+            int unread = _storage.Data.Messages.Count(m => !m.IsRead);
+            int openTasks = _storage.Data.Tasks.Count(t => !t.IsCompleted);
+            TileMailCount.Text = unread.ToString();
+            TilePeopleCount.Text = _storage.Data.Contacts.Count.ToString();
+            TileCalCount.Text = _storage.Data.Events.Count.ToString();
+            TileTasksCount.Text = openTasks.ToString();
+
+            int accCount = _storage.Data.Accounts.Count;
+            if (accCount == 0)
+            {
+                HubStatusHeadline.Text = "No accounts linked yet";
+                HubStatusSub.Text = "Tap OAUTH KEYS to save your Google Client ID & Secret, then tap + ADD ACCOUNT to connect Gmail, People, Calendar & Tasks.";
+            }
+            else
+            {
+                HubStatusHeadline.Text = accCount + (accCount == 1 ? " account active" : " accounts active");
+                HubStatusSub.Text = unread + " unread mail  |  " + _storage.Data.Contacts.Count + " contacts  |  " + _storage.Data.Events.Count + " events  |  " + openTasks + " tasks";
+            }
+        }
+
+        private void RebuildAccountFilters()
+        {
+            AccountFilterStrip.Children.Clear();
+            AddFilterPill("ALL ACCOUNTS", "ALL", _palette != null ? _palette.AccentColor : Color.FromArgb(255, 0, 171, 169));
+            for (int i = 0; i < _storage.Data.Accounts.Count; i++)
+            {
+                AccountConfig a = _storage.Data.Accounts[i];
+                string label = string.IsNullOrWhiteSpace(a.DisplayName) ? a.Email : a.DisplayName;
+                Color c = ThemeService.ParseHex(a.ColorHex, Color.FromArgb(255, 0, 171, 169));
+                AddFilterPill(label.ToUpperInvariant(), a.Id, c);
+            }
+        }
+
+        private void AddFilterPill(string label, string id, Color accent)
+        {
+            bool active = (_selectedAccountId == id);
+            Button btn = new Button
+            {
+                Content = label,
+                Tag = id,
+                FontSize = 11,
+                FontWeight = active ? FontWeights.Bold : FontWeights.Normal,
+                Padding = new Thickness(10, 5, 10, 5),
+                Margin = new Thickness(0, 0, 6, 0),
+                Background = active ? new SolidColorBrush(accent) : _palette.SurfaceBrush,
+                Foreground = active ? new SolidColorBrush(Colors.White) : _palette.TextSecondaryBrush,
+                BorderBrush = new SolidColorBrush(accent),
+                BorderThickness = new Thickness(0, 0, 0, 2)
+            };
+            btn.Click += delegate
+            {
+                _selectedAccountId = id;
+                RebuildAccountFilters();
+                RenderMailList();
+            };
+            AccountFilterStrip.Children.Add(btn);
+        }
+
+        private void RebuildFolderStrip()
+        {
+            FolderStrip.Children.Clear();
+            for (int i = 0; i < Folders.Length; i++)
+            {
+                string f = Folders[i];
+                bool active = (_selectedFolder == f);
+                Button btn = new Button
+                {
+                    Content = f,
+                    FontSize = 11,
+                    FontWeight = active ? FontWeights.Bold : FontWeights.Normal,
+                    Padding = new Thickness(8, 4, 8, 4),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    Background = new SolidColorBrush(Colors.Transparent),
+                    Foreground = active ? _palette.AccentBrush : _palette.TextSecondaryBrush,
+                    BorderBrush = active ? _palette.AccentBrush : new SolidColorBrush(Colors.Transparent),
+                    BorderThickness = new Thickness(0, 0, 0, 2)
+                };
+                btn.Click += async delegate
+                {
+                    _selectedFolder = f;
+                    RebuildFolderStrip();
+                    await SyncAllAsync(true);
+                };
+                FolderStrip.Children.Add(btn);
+            }
+        }
+
+        private void RenderMailList()
+        {
+            MailListPanel.Children.Clear();
+            if (_storage.Data.Accounts.Count == 0)
+            {
+                Border empty = new Border
+                {
+                    Background = _palette.SurfaceBrush,
+                    BorderBrush = _palette.AccentBrush,
+                    BorderThickness = new Thickness(3, 0, 0, 0),
+                    Padding = new Thickness(14),
+                    Margin = new Thickness(0, 10, 0, 0)
+                };
+                StackPanel sp = new StackPanel();
+                sp.Children.Add(new TextBlock { Text = "NO MAIL ACCOUNTS LINKED", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = _palette.AccentBrush, CharacterSpacing = 100 });
+                sp.Children.Add(new TextBlock
+                {
+                    Text = "Add Google Workspace OAuth, Outlook Device Code, or any IMAP/POP3 account to populate your unified Metro inbox.",
+                    FontSize = 13,
+                    Foreground = _palette.TextSecondaryBrush,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 6, 0, 12)
+                });
+                Button addBtn = new Button
+                {
+                    Content = "+ ADD ACCOUNT NOW",
+                    Background = _palette.AccentBrush,
+                    Foreground = new SolidColorBrush(Colors.White),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    FontWeight = FontWeights.SemiBold,
+                    Padding = new Thickness(10, 9, 10, 9)
+                };
+                addBtn.Click += delegate { OpenAccountWizard(); };
+                sp.Children.Add(addBtn);
+                empty.Child = sp;
+                MailListPanel.Children.Add(empty);
+                return;
+            }
+
+            List<MailMessageItem> filtered = _storage.Data.Messages
+                .Where(m => _selectedAccountId == "ALL" || m.AccountId == _selectedAccountId)
+                .ToList();
+
+            if (filtered.Count == 0)
+            {
+                MailListPanel.Children.Add(new TextBlock
+                {
+                    Text = "No messages in " + _selectedFolder + ". Tap sync in the bottom Metro bar.",
+                    FontSize = 13,
+                    Foreground = _palette.TextSecondaryBrush,
+                    Margin = new Thickness(2, 16, 2, 0),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                return;
+            }
+
+            bool compact = _storage.Data.Settings.CompactList;
+            bool showSnippets = _storage.Data.Settings.ShowSnippets;
+
+            for (int i = 0; i < filtered.Count; i++)
+            {
+                MailMessageItem msg = filtered[i];
+                Color accColor = ThemeService.ParseHex(msg.AccountColor, _palette.AccentColor);
+
+                Border rowBorder = new Border
+                {
+                    Background = msg.IsRead ? _palette.BackgroundBrush : _palette.SurfaceBrush,
+                    BorderBrush = _palette.BorderBrush,
+                    BorderThickness = new Thickness(0, 0, 0, 1)
+                };
+
+                Grid g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                Border strip = new Border { Background = new SolidColorBrush(msg.IsRead ? Color.FromArgb(100, accColor.R, accColor.G, accColor.B) : accColor) };
+                Grid.SetColumn(strip, 0);
+                g.Children.Add(strip);
+
+                Button tapBtn = new Button
+                {
+                    Background = new SolidColorBrush(Colors.Transparent),
+                    BorderThickness = new Thickness(0),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Padding = compact ? new Thickness(10, 6, 8, 6) : new Thickness(10, 10, 8, 10)
+                };
+                Grid.SetColumn(tapBtn, 1);
+
+                StackPanel content = new StackPanel();
+                Grid topLine = new Grid();
+                topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                TextBlock fromTxt = new TextBlock
+                {
+                    Text = CleanSenderName(msg.From),
+                    FontSize = compact ? 14 : 16,
+                    FontWeight = msg.IsRead ? FontWeights.Light : FontWeights.SemiBold,
+                    Foreground = _palette.TextPrimaryBrush,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                Grid.SetColumn(fromTxt, 0);
+                topLine.Children.Add(fromTxt);
+
+                StackPanel metaRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                if (msg.IsStarred)
+                {
+                    metaRight.Children.Add(new TextBlock { FontFamily = new FontFamily("Segoe MDL2 Assets"), Text = "\uE735", FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(255, 240, 150, 9)), Margin = new Thickness(0, 1, 5, 0) });
+                }
+                if (msg.HasAttachments)
+                {
+                    metaRight.Children.Add(new TextBlock { FontFamily = new FontFamily("Segoe MDL2 Assets"), Text = "\uE723", FontSize = 11, Foreground = _palette.TextSecondaryBrush, Margin = new Thickness(0, 1, 5, 0) });
+                }
+                metaRight.Children.Add(new TextBlock { Text = msg.DateText, FontSize = 11, Foreground = msg.IsRead ? _palette.TextSecondaryBrush : _palette.AccentBrush });
+                Grid.SetColumn(metaRight, 1);
+                topLine.Children.Add(metaRight);
+                content.Children.Add(topLine);
+
+                content.Children.Add(new TextBlock
+                {
+                    Text = msg.Subject,
+                    FontSize = compact ? 12 : 13,
+                    FontWeight = msg.IsRead ? FontWeights.Normal : FontWeights.SemiBold,
+                    Foreground = msg.IsRead ? _palette.TextPrimaryBrush : _palette.AccentBrush,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(0, 2, 0, 0)
+                });
+
+                if (showSnippets && !string.IsNullOrWhiteSpace(msg.Snippet))
+                {
+                    content.Children.Add(new TextBlock
+                    {
+                        Text = msg.Snippet,
+                        FontSize = 12,
+                        Foreground = _palette.TextSecondaryBrush,
+                        MaxLines = compact ? 1 : 2,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        Margin = new Thickness(0, 2, 0, 0)
+                    });
+                }
+
+                tapBtn.Content = content;
+                MailMessageItem captured = msg;
+                tapBtn.Click += async delegate { await OpenReaderAsync(captured); };
+
+                g.Children.Add(tapBtn);
+                rowBorder.Child = g;
+                MailListPanel.Children.Add(rowBorder);
+            }
+        }
+
+        private async Task OpenReaderAsync(MailMessageItem msg)
+        {
+            _currentMessage = msg;
+            _readerHtmlMode = false;
+            ReaderSubjectText.Text = msg.Subject;
+            ReaderFromText.Text = "FROM: " + msg.From;
+            ReaderMetaText.Text = "To: " + msg.To + "  |  " + msg.DateText + "  |  " + msg.AccountEmail;
+            ReaderStarIcon.Text = msg.IsStarred ? "\uE735" : "\uE734";
+            ReaderStarIcon.Foreground = msg.IsStarred ? new SolidColorBrush(Color.FromArgb(255, 240, 150, 9)) : _palette.TextPrimaryBrush;
+
+            double fs = 14;
+            if (_storage.Data.Settings.FontSize == "Small") fs = 12;
+            else if (_storage.Data.Settings.FontSize == "Large") fs = 17;
+            ReaderPlainText.FontSize = fs;
+            ReaderPlainText.Text = string.IsNullOrWhiteSpace(msg.BodyText) ? msg.Snippet : msg.BodyText;
+
+            ReaderPlainScroll.Visibility = Visibility.Visible;
+            ReaderWebView.Visibility = Visibility.Collapsed;
+            ReaderHtmlToggleBtn.Content = "HTML";
+            ReaderHtmlToggleBtn.Visibility = string.IsNullOrWhiteSpace(msg.BodyHtml) ? Visibility.Collapsed : Visibility.Visible;
+
+            ReaderOverlay.Visibility = Visibility.Visible;
+
+            if (!msg.IsRead && _storage.Data.Settings.MarkReadOnOpen)
+            {
+                msg.IsRead = true;
+                UpdateLiveTiles();
+                RenderMailList();
+                await UpdateRemoteMessageFlagsAsync(msg, true, null);
+                await _storage.SaveAsync();
+            }
+        }
+
+        private void ReaderBackBtn_Click(object sender, RoutedEventArgs e) { ReaderOverlay.Visibility = Visibility.Collapsed; }
+
+        private void ReaderHtmlToggleBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentMessage == null || string.IsNullOrWhiteSpace(_currentMessage.BodyHtml)) return;
+            _readerHtmlMode = !_readerHtmlMode;
+            if (_readerHtmlMode)
+            {
+                string bg = _palette.IsLight ? "#ffffff" : "#000000";
+                string fg = _palette.IsLight ? "#111111" : "#eeeeee";
+                string html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'/><style>body{background:" + bg + ";color:" + fg + ";font-family:Segoe UI,sans-serif;padding:8px;word-wrap:break-word;}img{max-width:100%;height:auto;}a{color:#00ABA9;}</style></head><body>" + _currentMessage.BodyHtml + "</body></html>";
+                ReaderWebView.NavigateToString(html);
+                ReaderPlainScroll.Visibility = Visibility.Collapsed;
+                ReaderWebView.Visibility = Visibility.Visible;
+                ReaderHtmlToggleBtn.Content = "TEXT";
+            }
+            else
+            {
+                ReaderPlainScroll.Visibility = Visibility.Visible;
+                ReaderWebView.Visibility = Visibility.Collapsed;
+                ReaderHtmlToggleBtn.Content = "HTML";
+            }
+        }
+
+        private async void ReaderStarBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentMessage == null) return;
+            _currentMessage.IsStarred = !_currentMessage.IsStarred;
+            ReaderStarIcon.Text = _currentMessage.IsStarred ? "\uE735" : "\uE734";
+            ReaderStarIcon.Foreground = _currentMessage.IsStarred ? new SolidColorBrush(Color.FromArgb(255, 240, 150, 9)) : _palette.TextPrimaryBrush;
+            await UpdateRemoteMessageFlagsAsync(_currentMessage, null, _currentMessage.IsStarred);
+            await _storage.SaveAsync();
+            RenderMailList();
+        }
+
+        private async void ReaderUnreadBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentMessage == null) return;
+            _currentMessage.IsRead = !_currentMessage.IsRead;
+            await UpdateRemoteMessageFlagsAsync(_currentMessage, _currentMessage.IsRead, null);
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderMailList();
+            ShowStatus(_currentMessage.IsRead ? "Marked as read." : "Marked as unread.", false);
+        }
+
+        private async void ReaderDeleteBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentMessage == null) return;
+            if (_storage.Data.Settings.ConfirmBeforeDelete)
+            {
+                MessageDialog dlg = new MessageDialog("Move this email to Trash?", "Delete Message");
+                dlg.Commands.Add(new UICommand("Delete"));
+                dlg.Commands.Add(new UICommand("Cancel"));
+                IUICommand res = await dlg.ShowAsync();
+                if (res == null || res.Label != "Delete") return;
+            }
+
+            AccountConfig acc = FindAccount(_currentMessage.AccountId);
+            if (acc != null)
+            {
+                if (acc.Provider == "GoogleOAuth")
+                    await _google.TrashMessageAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, _currentMessage.Uid);
+                else if (acc.Provider == "MicrosoftGraph")
+                    await _msGraph.DeleteMessageAsync(acc, _storage.Data.Settings.MicrosoftClientId, _currentMessage.Uid);
+            }
+
+            _storage.Data.Messages.Remove(_currentMessage);
+            _currentMessage = null;
+            ReaderOverlay.Visibility = Visibility.Collapsed;
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderMailList();
+            ShowStatus("Message moved to Trash.", false);
+        }
+
+        private async Task UpdateRemoteMessageFlagsAsync(MailMessageItem msg, bool? isRead, bool? isStarred)
+        {
+            AccountConfig acc = FindAccount(msg.AccountId);
+            if (acc == null) return;
+            try
+            {
+                if (acc.Provider == "GoogleOAuth")
+                    await _google.ModifyMessageFlagsAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, msg.Uid, isRead, isStarred);
+                else if (acc.Provider == "MicrosoftGraph")
+                    await _msGraph.UpdateMessageFlagsAsync(acc, _storage.Data.Settings.MicrosoftClientId, msg.Uid, isRead, isStarred);
+            }
+            catch { }
+        }
+
+        private void ComposeTopBtn_Click(object sender, RoutedEventArgs e) { OpenCompose(string.Empty, string.Empty, string.Empty, string.Empty); }
+
+        private void ReplyBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentMessage == null) return;
+            string subj = _currentMessage.Subject.StartsWith("Re:", StringComparison.OrdinalIgnoreCase) ? _currentMessage.Subject : ("Re: " + _currentMessage.Subject);
+            OpenCompose(ExtractEmailAddress(_currentMessage.From), string.Empty, subj, "\n\n--- On " + _currentMessage.DateText + ", " + _currentMessage.From + " wrote ---\n" + _currentMessage.BodyText);
+        }
+
+        private void ReplyAllBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentMessage == null) return;
+            string subj = _currentMessage.Subject.StartsWith("Re:", StringComparison.OrdinalIgnoreCase) ? _currentMessage.Subject : ("Re: " + _currentMessage.Subject);
+            OpenCompose(ExtractEmailAddress(_currentMessage.From), _currentMessage.Cc, subj, "\n\n--- On " + _currentMessage.DateText + ", " + _currentMessage.From + " wrote ---\n" + _currentMessage.BodyText);
+        }
+
+        private void ForwardBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentMessage == null) return;
+            string subj = _currentMessage.Subject.StartsWith("Fwd:", StringComparison.OrdinalIgnoreCase) ? _currentMessage.Subject : ("Fwd: " + _currentMessage.Subject);
+            OpenCompose(string.Empty, string.Empty, subj, "\n\n--- Forwarded message ---\nFrom: " + _currentMessage.From + "\nSubject: " + _currentMessage.Subject + "\n\n" + _currentMessage.BodyText);
+        }
+
+        private void OpenCompose(string to, string cc, string subject, string bodyPrefix)
+        {
+            if (_storage.Data.Accounts.Count == 0)
+            {
+                ShowStatus("Add an email account first.", false);
+                return;
+            }
+            ComposeFromCombo.Items.Clear();
+            for (int i = 0; i < _storage.Data.Accounts.Count; i++)
+            {
+                AccountConfig a = _storage.Data.Accounts[i];
+                ComposeFromCombo.Items.Add(new ComboBoxItem { Content = a.Email + " (" + a.Provider + ")", Tag = a.Id });
+            }
+            if (ComposeFromCombo.Items.Count > 0) ComposeFromCombo.SelectedIndex = 0;
+
+            ComposeToBox.Text = to ?? string.Empty;
+            ComposeCcBox.Text = cc ?? string.Empty;
+            ComposeSubjectBox.Text = subject ?? string.Empty;
+            string sig = _storage.Data.Settings.DefaultSignature;
+            ComposeBodyBox.Text = (bodyPrefix ?? string.Empty) + (string.IsNullOrWhiteSpace(sig) ? string.Empty : ("\n\n" + sig));
+            ComposeOverlay.Visibility = Visibility.Visible;
+        }
+
+        private void ComposeCancelBtn_Click(object sender, RoutedEventArgs e) { ComposeOverlay.Visibility = Visibility.Collapsed; }
+
+        private async void ComposeSendBtn_Click(object sender, RoutedEventArgs e)
+        {
+            ComboBoxItem sel = ComposeFromCombo.SelectedItem as ComboBoxItem;
+            if (sel == null) return;
+            AccountConfig acc = FindAccount(sel.Tag as string);
+            if (acc == null) return;
+            if (string.IsNullOrWhiteSpace(ComposeToBox.Text))
+            {
+                ShowStatus("Enter at least one recipient in To.", false);
+                return;
+            }
+
+            ShowStatus("Sending mail via " + acc.Provider + "...", true);
+            string err = string.Empty;
+            if (acc.Provider == "GoogleOAuth")
+                err = await _google.SendMessageAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, ComposeToBox.Text.Trim(), ComposeCcBox.Text.Trim(), ComposeSubjectBox.Text.Trim(), ComposeBodyBox.Text);
+            else if (acc.Provider == "MicrosoftGraph")
+                err = await _msGraph.SendMessageAsync(acc, _storage.Data.Settings.MicrosoftClientId, ComposeToBox.Text.Trim(), ComposeCcBox.Text.Trim(), ComposeSubjectBox.Text.Trim(), ComposeBodyBox.Text);
+            else
+                err = await _imap.SendSmtpAsync(acc, ComposeToBox.Text.Trim(), ComposeCcBox.Text.Trim(), ComposeSubjectBox.Text.Trim(), ComposeBodyBox.Text);
+
+            if (string.IsNullOrEmpty(err))
+            {
+                ComposeOverlay.Visibility = Visibility.Collapsed;
+                Log("[SENT] To " + ComposeToBox.Text.Trim());
+                ShowStatus("Email sent successfully.", false);
+            }
+            else
+            {
+                Log("[ERR] Send failed: " + err);
+                ShowStatus(err, false);
+            }
+        }
+
+        // PEOPLE HUB (CLASSIC WINDOWS PHONE 44x44 SQUARE MONOGRAM TILES)
+        private void PeopleSearchBox_TextChanged(object sender, TextChangedEventArgs e) { RenderPeopleList(); }
+
+        private void RenderPeopleList()
+        {
+            PeopleListPanel.Children.Clear();
+            string q = (PeopleSearchBox.Text ?? string.Empty).Trim().ToLowerInvariant();
+            List<ContactItem> list = _storage.Data.Contacts.Where(c =>
+                string.IsNullOrEmpty(q)
+                || (c.DisplayName ?? string.Empty).ToLowerInvariant().Contains(q)
+                || (c.Email ?? string.Empty).ToLowerInvariant().Contains(q)
+                || (c.Phone ?? string.Empty).ToLowerInvariant().Contains(q)).ToList();
+
+            if (list.Count == 0)
+            {
+                PeopleListPanel.Children.Add(new TextBlock
+                {
+                    Text = "No contacts synced yet. Connect Google OAuth or Outlook and tap sync.",
+                    FontSize = 13,
+                    Foreground = _palette.TextSecondaryBrush,
+                    Margin = new Thickness(2, 16, 2, 0),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                return;
+            }
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                ContactItem c = list[i];
+                Border row = new Border
+                {
+                    Background = _palette.BackgroundBrush,
+                    BorderBrush = _palette.BorderBrush,
+                    BorderThickness = new Thickness(0, 0, 0, 1),
+                    Padding = new Thickness(0, 8, 0, 8)
+                };
+                Grid g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(52) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                // Classic 44x44 sharp square Metro People tile
+                Border tile = new Border
+                {
+                    Width = 44,
+                    Height = 44,
+                    Background = _palette.AccentBrush,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                tile.Child = new TextBlock
+                {
+                    Text = GetMonogram(c.DisplayName),
+                    FontSize = 18,
+                    FontWeight = FontWeights.Light,
+                    Foreground = new SolidColorBrush(Colors.White),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(tile, 0);
+                g.Children.Add(tile);
+
+                StackPanel info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                info.Children.Add(new TextBlock { Text = c.DisplayName, FontSize = 16, FontWeight = FontWeights.Light, Foreground = _palette.TextPrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis });
+                if (!string.IsNullOrWhiteSpace(c.Email))
+                    info.Children.Add(new TextBlock { Text = c.Email, FontSize = 12, Foreground = _palette.AccentBrush, TextTrimming = TextTrimming.CharacterEllipsis });
+                if (!string.IsNullOrWhiteSpace(c.Phone))
+                    info.Children.Add(new TextBlock { Text = c.Phone, FontSize = 12, Foreground = _palette.TextSecondaryBrush });
+                Grid.SetColumn(info, 1);
+                g.Children.Add(info);
+
+                StackPanel acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                if (!string.IsNullOrWhiteSpace(c.Phone))
+                {
+                    Button callBtn = new Button { Content = "CALL", FontSize = 11, Background = new SolidColorBrush(Colors.Transparent), Foreground = _palette.TextPrimaryBrush, BorderBrush = _palette.TextPrimaryBrush, BorderThickness = new Thickness(2), Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(0, 0, 4, 0) };
+                    string phone = c.Phone;
+                    callBtn.Click += async delegate { try { await Launcher.LaunchUriAsync(new Uri("tel:" + phone)); } catch { } };
+                    acts.Children.Add(callBtn);
+                }
+                if (!string.IsNullOrWhiteSpace(c.Email))
+                {
+                    Button mailBtn = new Button { Content = "MAIL", FontSize = 11, Background = _palette.AccentBrush, Foreground = new SolidColorBrush(Colors.White), BorderThickness = new Thickness(0), Padding = new Thickness(8, 6, 8, 6) };
+                    string email = c.Email;
+                    mailBtn.Click += delegate { OpenCompose(email, string.Empty, string.Empty, string.Empty); };
+                    acts.Children.Add(mailBtn);
+                }
+                Grid.SetColumn(acts, 2);
+                g.Children.Add(acts);
+
+                row.Child = g;
+                PeopleListPanel.Children.Add(row);
+            }
+        }
+
+        private async void ExportLumiaContactsBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_storage.Data.Contacts.Count == 0)
+            {
+                ShowStatus("No contacts to export. Sync Google or Outlook first.", false);
+                return;
+            }
+            ShowStatus("Exporting contacts to Lumia People app...", true);
+            int count = await _google.ExportContactsToLumiaAsync(_storage.Data.Contacts);
+            Log("[OK] Exported " + count + " contacts to Lumia ContactStore.");
+            ShowStatus("Exported " + count + " contacts to Lumia People app.", false);
+        }
+
+        // CALENDAR HUB (CLASSIC 52x52 METRO DATE-BLOCK TILES)
+        private void ToggleNewEventBtn_Click(object sender, RoutedEventArgs e)
+        {
+            NewEventForm.Visibility = (NewEventForm.Visibility == Visibility.Visible) ? Visibility.Collapsed : Visibility.Visible;
+            if (string.IsNullOrWhiteSpace(EventDateBox.Text)) EventDateBox.Text = DateTime.Now.ToString("yyyy-MM-dd");
+            if (string.IsNullOrWhiteSpace(EventTimeBox.Text)) EventTimeBox.Text = DateTime.Now.AddHours(1).ToString("HH:00");
+        }
+
+        private async void SaveEventBtn_Click(object sender, RoutedEventArgs e)
+        {
+            AccountConfig gAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
+            if (gAcc == null)
+            {
+                ShowStatus("Connect a Google OAuth account first to create events.", false);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(EventTitleBox.Text))
+            {
+                ShowStatus("Enter an event title.", false);
+                return;
+            }
+            DateTime dt;
+            if (!DateTime.TryParse(EventDateBox.Text.Trim() + " " + EventTimeBox.Text.Trim(), out dt))
+            {
+                dt = DateTime.Now.AddHours(1);
+            }
+            ShowStatus("Creating event in Google Calendar...", true);
+            string err = await _google.CreateCalendarEventAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, EventTitleBox.Text.Trim(), dt, 60, EventLocationBox.Text.Trim());
+            if (string.IsNullOrEmpty(err))
+            {
+                EventTitleBox.Text = string.Empty;
+                EventLocationBox.Text = string.Empty;
+                NewEventForm.Visibility = Visibility.Collapsed;
+                await SyncAllAsync(true);
+            }
+            else
+            {
+                ShowStatus(err, false);
+            }
+        }
+
+        private void RenderCalendarList()
+        {
+            CalendarListPanel.Children.Clear();
+            if (_storage.Data.Events.Count == 0)
+            {
+                CalendarListPanel.Children.Add(new TextBlock
+                {
+                    Text = "No upcoming events in the next 30 days. Sync Google or Outlook to load your agenda.",
+                    FontSize = 13,
+                    Foreground = _palette.TextSecondaryBrush,
+                    Margin = new Thickness(2, 16, 2, 0),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                return;
+            }
+
+            for (int i = 0; i < _storage.Data.Events.Count; i++)
+            {
+                CalendarEventItem ev = _storage.Data.Events[i];
+                Color c = ThemeService.ParseHex(ev.ColorHex, _palette.AccentColor);
+                DateTime localDt = ev.StartUtcTicks > 0 ? new DateTime(ev.StartUtcTicks, DateTimeKind.Utc).ToLocalTime() : DateTime.Now;
+
+                Border row = new Border
+                {
+                    Background = _palette.BackgroundBrush,
+                    BorderBrush = _palette.BorderBrush,
+                    BorderThickness = new Thickness(0, 0, 0, 1),
+                    Padding = new Thickness(0, 10, 0, 10)
+                };
+                Grid g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(60) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                Border dateTile = new Border
+                {
+                    Width = 52,
+                    Height = 52,
+                    Background = new SolidColorBrush(c),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Top
+                };
+                StackPanel dSp = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+                dSp.Children.Add(new TextBlock { Text = localDt.ToString("dd"), FontSize = 22, FontWeight = FontWeights.Light, Foreground = new SolidColorBrush(Colors.White), HorizontalAlignment = HorizontalAlignment.Center, LineHeight = 23 });
+                dSp.Children.Add(new TextBlock { Text = localDt.ToString("MMM").ToUpperInvariant(), FontSize = 10, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Colors.White), HorizontalAlignment = HorizontalAlignment.Center });
+                dateTile.Child = dSp;
+                Grid.SetColumn(dateTile, 0);
+                g.Children.Add(dateTile);
+
+                StackPanel sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                sp.Children.Add(new TextBlock { Text = ev.Title, FontSize = 16, FontWeight = FontWeights.Light, Foreground = _palette.TextPrimaryBrush, TextWrapping = TextWrapping.Wrap });
+                string when = string.IsNullOrWhiteSpace(ev.EndText) ? ev.StartText : (ev.StartText + " - " + ev.EndText);
+                sp.Children.Add(new TextBlock { Text = when, FontSize = 12, Foreground = _palette.AccentBrush, Margin = new Thickness(0, 2, 0, 0) });
+                if (!string.IsNullOrWhiteSpace(ev.Location))
+                    sp.Children.Add(new TextBlock { Text = ev.Location, FontSize = 12, Foreground = _palette.TextSecondaryBrush, Margin = new Thickness(0, 2, 0, 0) });
+                Grid.SetColumn(sp, 1);
+                g.Children.Add(sp);
+
+                row.Child = g;
+                CalendarListPanel.Children.Add(row);
+            }
+        }
+
+        // TASKS HUB
+        private async void AddTaskBtn_Click(object sender, RoutedEventArgs e)
+        {
+            string title = (NewTaskBox.Text ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(title)) return;
+            NewTaskBox.Text = string.Empty;
+
+            AccountConfig gAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
+            if (gAcc != null)
+            {
+                ShowStatus("Saving task to Google Tasks...", true);
+                string err = await _google.AddTaskAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, title, string.Empty);
+                if (string.IsNullOrEmpty(err))
+                {
+                    await SyncAllAsync(false);
+                    return;
+                }
+                ShowStatus(err, false);
+            }
+            else
+            {
+                _storage.Data.Tasks.Insert(0, new TaskItem { Id = Guid.NewGuid().ToString("N"), Title = title, Source = "Local" });
+                await _storage.SaveAsync();
+                UpdateLiveTiles();
+                RenderTasksList();
+            }
+        }
+
+        private void RenderTasksList()
+        {
+            TasksListPanel.Children.Clear();
+            if (_storage.Data.Tasks.Count == 0)
+            {
+                TasksListPanel.Children.Add(new TextBlock
+                {
+                    Text = "No tasks yet. Type a task above or sync Google Tasks.",
+                    FontSize = 13,
+                    Foreground = _palette.TextSecondaryBrush,
+                    Margin = new Thickness(2, 16, 2, 0),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                return;
+            }
+
+            for (int i = 0; i < _storage.Data.Tasks.Count; i++)
+            {
+                TaskItem tk = _storage.Data.Tasks[i];
+                Border row = new Border
+                {
+                    Background = _palette.BackgroundBrush,
+                    BorderBrush = _palette.BorderBrush,
+                    BorderThickness = new Thickness(0, 0, 0, 1),
+                    Padding = new Thickness(0, 8, 0, 8)
+                };
+                CheckBox cb = new CheckBox
+                {
+                    Content = tk.Title + (string.IsNullOrWhiteSpace(tk.DueText) ? string.Empty : ("  [" + tk.DueText + "]")),
+                    IsChecked = tk.IsCompleted,
+                    FontSize = 15,
+                    FontWeight = FontWeights.Light,
+                    Foreground = tk.IsCompleted ? _palette.TextMutedBrush : _palette.TextPrimaryBrush
+                };
+                TaskItem captured = tk;
+                cb.Click += async delegate
+                {
+                    captured.IsCompleted = cb.IsChecked == true;
+                    AccountConfig gAcc = FindAccount(captured.AccountId);
+                    if (gAcc != null && gAcc.Provider == "GoogleOAuth")
+                    {
+                        await _google.ToggleTaskCompleteAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, captured);
+                    }
+                    await _storage.SaveAsync();
+                    UpdateLiveTiles();
+                    RenderTasksList();
+                };
+                row.Child = cb;
+                TasksListPanel.Children.Add(row);
+            }
+        }
+
+        // SETTINGS & ACCOUNT WIZARD
+        private void PopulateSettingsUi()
+        {
+            WorkspaceSettings s = _storage.Data.Settings;
+            GoogleClientIdBox.Text = s.GoogleClientId ?? string.Empty;
+            GoogleClientSecretBox.Password = s.GoogleClientSecret ?? string.Empty;
+            MsClientIdBox.Text = s.MicrosoftClientId ?? string.Empty;
+
+            SelectComboByText(ThemeCombo, s.Theme);
+            SelectComboByText(SyncDaysCombo, s.DefaultSyncDays.ToString());
+            SelectComboByText(MaxMsgCombo, s.DefaultMaxMessages.ToString());
+            SelectComboByText(AutoRefreshCombo, s.AutoRefreshMinutes == 0 ? "0 (Manual)" : s.AutoRefreshMinutes.ToString());
+            SelectComboByText(FontSizeCombo, s.FontSize);
+
+            AutoImagesToggle.IsOn = s.AutoLoadRemoteImages;
+            SnippetsToggle.IsOn = s.ShowSnippets;
+            CompactToggle.IsOn = s.CompactList;
+            MarkReadToggle.IsOn = s.MarkReadOnOpen;
+            ConfirmDeleteToggle.IsOn = s.ConfirmBeforeDelete;
+            DefaultSignatureBox.Text = s.DefaultSignature ?? string.Empty;
+
+            RenderSettingsAccountsList();
+        }
+
+        private void RenderSettingsAccountsList()
+        {
+            SettingsAccountsList.Children.Clear();
+            if (_storage.Data.Accounts.Count == 0)
+            {
+                SettingsAccountsList.Children.Add(new TextBlock { Text = "No accounts added yet.", FontSize = 12, Foreground = _palette.TextSecondaryBrush, Margin = new Thickness(0, 0, 0, 4) });
+                return;
+            }
+            for (int i = 0; i < _storage.Data.Accounts.Count; i++)
+            {
+                AccountConfig acc = _storage.Data.Accounts[i];
+                Border b = new Border
+                {
+                    Background = _palette.SurfaceAltBrush,
+                    BorderBrush = _palette.AccentBrush,
+                    BorderThickness = new Thickness(3, 0, 0, 0),
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Margin = new Thickness(0, 0, 0, 6)
+                };
+                Grid g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                StackPanel sp = new StackPanel();
+                sp.Children.Add(new TextBlock { Text = acc.Email, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = _palette.TextPrimaryBrush });
+                sp.Children.Add(new TextBlock { Text = acc.Provider + " (" + acc.Protocol + ")", FontSize = 11, Foreground = _palette.TextSecondaryBrush });
+                Grid.SetColumn(sp, 0);
+                g.Children.Add(sp);
+
+                Button remBtn = new Button { Content = "REMOVE", FontSize = 11, Background = new SolidColorBrush(Color.FromArgb(255, 229, 20, 0)), Foreground = new SolidColorBrush(Colors.White), Padding = new Thickness(8, 5, 8, 5) };
+                AccountConfig captured = acc;
+                remBtn.Click += async delegate
+                {
+                    _storage.Data.Accounts.Remove(captured);
+                    _storage.Data.Messages.RemoveAll(m => m.AccountId == captured.Id);
+                    _storage.Data.Contacts.RemoveAll(c => c.AccountId == captured.Id);
+                    _storage.Data.Events.RemoveAll(ev => ev.AccountId == captured.Id);
+                    _storage.Data.Tasks.RemoveAll(tk => tk.AccountId == captured.Id);
+                    await _storage.SaveAsync();
+                    RebuildAccountFilters();
+                    RenderAllHubs();
+                    ShowStatus("Account removed.", false);
+                };
+                Grid.SetColumn(remBtn, 1);
+                g.Children.Add(remBtn);
+
+                b.Child = g;
+                SettingsAccountsList.Children.Add(b);
+            }
+        }
+
+        private async void SaveOAuthBtn_Click(object sender, RoutedEventArgs e)
+        {
+            _storage.Data.Settings.GoogleClientId = (GoogleClientIdBox.Text ?? string.Empty).Trim();
+            _storage.Data.Settings.GoogleClientSecret = (GoogleClientSecretBox.Password ?? string.Empty).Trim();
+            _storage.Data.Settings.MicrosoftClientId = (MsClientIdBox.Text ?? string.Empty).Trim();
+            await _storage.SaveAsync();
+            Log("[AUTH] OAuth credentials saved locally in LocalFolder.");
+            ShowStatus("OAuth credentials saved locally on Lumia.", false);
+        }
+
+        private async void ThemeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_palette == null) return;
+            ComboBoxItem item = ThemeCombo.SelectedItem as ComboBoxItem;
+            if (item == null) return;
+            _storage.Data.Settings.Theme = item.Content.ToString();
+            ApplyTheme();
+            RebuildAccountFilters();
+            RebuildFolderStrip();
+            RenderAllHubs();
+            await _storage.SaveAsync();
+        }
+
+        private async void AccentSwatch_Click(object sender, RoutedEventArgs e)
+        {
+            Button btn = sender as Button;
+            if (btn == null || btn.Tag == null) return;
+            _storage.Data.Settings.AccentHex = btn.Tag.ToString();
+            ApplyTheme();
+            RebuildAccountFilters();
+            RebuildFolderStrip();
+            RenderAllHubs();
+            await _storage.SaveAsync();
+        }
+
+        private async void SavePrefsBtn_Click(object sender, RoutedEventArgs e)
+        {
+            WorkspaceSettings s = _storage.Data.Settings;
+            int n;
+            if (int.TryParse(GetComboText(SyncDaysCombo), out n)) s.DefaultSyncDays = n;
+            if (int.TryParse(GetComboText(MaxMsgCombo), out n)) s.DefaultMaxMessages = n;
+            string ar = GetComboText(AutoRefreshCombo);
+            s.AutoRefreshMinutes = ar.StartsWith("0") ? 0 : (int.TryParse(ar, out n) ? n : 15);
+            s.FontSize = GetComboText(FontSizeCombo);
+            s.AutoLoadRemoteImages = AutoImagesToggle.IsOn;
+            s.ShowSnippets = SnippetsToggle.IsOn;
+            s.CompactList = CompactToggle.IsOn;
+            s.MarkReadOnOpen = MarkReadToggle.IsOn;
+            s.ConfirmBeforeDelete = ConfirmDeleteToggle.IsOn;
+            s.DefaultSignature = DefaultSignatureBox.Text ?? string.Empty;
+
+            await _storage.SaveAsync();
+            SetupAutoRefreshTimer();
+            RenderMailList();
+            ShowStatus("Preferences saved.", false);
+        }
+
+        private async void ClearCacheBtn_Click(object sender, RoutedEventArgs e)
+        {
+            await _storage.ClearCachedContentAsync();
+            await UpdateCacheSizeDisplayAsync();
+            RenderAllHubs();
+            Log("[CACHE] Local cache cleared.");
+            ShowStatus("Local cache cleared.", false);
+        }
+
+        private void CopyLogBtn_Click(object sender, RoutedEventArgs e)
+        {
+            CopyToClipboard(string.Join("\r\n", _diagLog));
+            ShowStatus("Sync console log copied to clipboard.", false);
+        }
+
+        private async Task UpdateCacheSizeDisplayAsync()
+        {
+            long bytes = await _storage.GetCacheSizeBytesAsync();
+            double kb = bytes / 1024.0;
+            CacheSizeText.Text = "LOCAL CACHE: " + kb.ToString("F1") + " KB";
+        }
+
+        // ADD ACCOUNT WIZARD
+        private void AddAccountBtn_Click(object sender, RoutedEventArgs e) { OpenAccountWizard(); }
+
+        private void OpenAccountWizard()
+        {
+            AccProviderCombo.SelectedIndex = 0;
+            GoogleAuthCodeBox.Text = string.Empty;
+            MsDeviceCodeDisplay.Text = string.Empty;
+            _pendingMsDeviceCode = string.Empty;
+            AccEmailBox.Text = string.Empty;
+            AccNameBox.Text = string.Empty;
+            AccUserBox.Text = string.Empty;
+            AccPassBox.Password = string.Empty;
+            AccountOverlay.Visibility = Visibility.Visible;
+        }
+
+        private void AccCancelBtn_Click(object sender, RoutedEventArgs e) { AccountOverlay.Visibility = Visibility.Collapsed; }
+
+        private void AccProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (GoogleOAuthPanel == null || MsOAuthPanel == null || ImapPanel == null) return;
+            ComboBoxItem item = AccProviderCombo.SelectedItem as ComboBoxItem;
+            string tag = item != null ? (item.Tag as string) : "GoogleOAuth";
+
+            GoogleOAuthPanel.Visibility = (tag == "GoogleOAuth") ? Visibility.Visible : Visibility.Collapsed;
+            MsOAuthPanel.Visibility = (tag == "MicrosoftGraph") ? Visibility.Visible : Visibility.Collapsed;
+            ImapPanel.Visibility = (tag != "GoogleOAuth" && tag != "MicrosoftGraph") ? Visibility.Visible : Visibility.Collapsed;
+
+            if (ImapPanel.Visibility == Visibility.Visible)
+            {
+                AccountConfig tmp = new AccountConfig();
+                ImapPopSmtpService.ApplyPreset(tmp, tag);
+                AccInHostBox.Text = tmp.IncomingHost;
+                AccInPortBox.Text = tmp.IncomingPort.ToString();
+                AccInSslCheck.IsChecked = tmp.IncomingSsl;
+                AccOutHostBox.Text = tmp.OutgoingHost;
+                AccOutPortBox.Text = tmp.OutgoingPort.ToString();
+                AccOutSslCheck.IsChecked = tmp.OutgoingSsl;
+                AccOutStartTlsCheck.IsChecked = tmp.OutgoingStartTls;
+            }
+        }
+
+        private void CopyGoogleAuthUrlBtn_Click(object sender, RoutedEventArgs e)
+        {
+            string cid = _storage.Data.Settings.GoogleClientId;
+            if (string.IsNullOrWhiteSpace(cid))
+            {
+                ShowStatus("Save your Google Client ID & Secret in settings first.", false);
+                return;
+            }
+            string url = GoogleWorkspaceService.BuildAuthUrl(cid);
+            CopyToClipboard(url);
+            ShowStatus("Google Sign-In link copied! Open it in Android Chrome, approve, and paste the redirected http://127.0.0.1/?code=... URL below.", false);
+        }
+
+        private async void OpenGoogleAuthUrlBtn_Click(object sender, RoutedEventArgs e)
+        {
+            string cid = _storage.Data.Settings.GoogleClientId;
+            if (string.IsNullOrWhiteSpace(cid))
+            {
+                ShowStatus("Save your Google Client ID & Secret in settings first.", false);
+                return;
+            }
+            string url = GoogleWorkspaceService.BuildAuthUrl(cid);
+            try { await Launcher.LaunchUriAsync(new Uri(url)); } catch { }
+        }
+
+        private async void VerifyGoogleCodeBtn_Click(object sender, RoutedEventArgs e)
+        {
+            ShowStatus("Exchanging Google OAuth authorization code...", true);
+            GoogleTokenResult tok = await _google.ExchangeAuthCodeAsync(_storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, GoogleAuthCodeBox.Text);
+            if (!tok.Success)
+            {
+                Log("[ERR] Google OAuth failed: " + tok.ErrorMessage);
+                ShowStatus(tok.ErrorMessage, false);
+                return;
+            }
+
+            string email = await _google.FetchUserEmailAsync(tok.AccessToken);
+            if (string.IsNullOrWhiteSpace(email)) email = "google.account@gmail.com";
+
+            AccountConfig acc = new AccountConfig
+            {
+                DisplayName = "Google",
+                Email = email,
+                Provider = "GoogleOAuth",
+                Protocol = "OAuth",
+                ColorHex = "#00ABA9",
+                AccessToken = tok.AccessToken,
+                RefreshToken = tok.RefreshToken,
+                TokenExpiryUtcTicks = DateTime.UtcNow.AddSeconds(tok.ExpiresInSeconds).Ticks
+            };
+
+            _storage.Data.Accounts.Add(acc);
+            await _storage.SaveAsync();
+            AccountOverlay.Visibility = Visibility.Collapsed;
+            RebuildAccountFilters();
+            RenderSettingsAccountsList();
+            MainPivot.SelectedIndex = 1;
+            Log("[AUTH] Google OAuth connected: " + email);
+            await SyncAllAsync(true);
+        }
+
+        private async void StartMsDeviceCodeBtn_Click(object sender, RoutedEventArgs e)
+        {
+            ShowStatus("Requesting Microsoft Device Code...", true);
+            MsDeviceCodeResult res = await _msGraph.StartDeviceCodeAsync(_storage.Data.Settings.MicrosoftClientId);
+            if (!res.Success)
+            {
+                ShowStatus(res.ErrorMessage, false);
+                return;
+            }
+            _pendingMsDeviceCode = res.DeviceCode;
+            MsDeviceCodeDisplay.Text = "CODE: " + res.UserCode + "\nURL:  " + res.VerificationUri;
+            CopyToClipboard(res.UserCode);
+            ShowStatus("Code " + res.UserCode + " copied! Enter it at microsoft.com/devicelogin, then tap Step 2.", false);
+        }
+
+        private async void FinishMsDeviceBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(_pendingMsDeviceCode))
+            {
+                ShowStatus("Tap Step 1 to generate a Device Code first.", false);
+                return;
+            }
+            ShowStatus("Verifying Outlook sign-in...", true);
+            MsTokenResult tok = await _msGraph.PollDeviceTokenAsync(_storage.Data.Settings.MicrosoftClientId, _pendingMsDeviceCode);
+            if (!tok.Success)
+            {
+                ShowStatus(tok.ErrorMessage, false);
+                return;
+            }
+
+            string email = await _msGraph.FetchUserEmailAsync(tok.AccessToken);
+            if (string.IsNullOrWhiteSpace(email)) email = "outlook.account@outlook.com";
+
+            AccountConfig acc = new AccountConfig
+            {
+                DisplayName = "Outlook",
+                Email = email,
+                Provider = "MicrosoftGraph",
+                Protocol = "OAuth",
+                ColorHex = "#0078D7",
+                AccessToken = tok.AccessToken,
+                RefreshToken = tok.RefreshToken,
+                TokenExpiryUtcTicks = DateTime.UtcNow.AddSeconds(tok.ExpiresInSeconds).Ticks
+            };
+
+            _storage.Data.Accounts.Add(acc);
+            await _storage.SaveAsync();
+            AccountOverlay.Visibility = Visibility.Collapsed;
+            RebuildAccountFilters();
+            RenderSettingsAccountsList();
+            MainPivot.SelectedIndex = 1;
+            Log("[AUTH] Outlook Graph connected: " + email);
+            await SyncAllAsync(true);
+        }
+
+        private AccountConfig BuildImapAccountFromForm()
+        {
+            ComboBoxItem item = AccProviderCombo.SelectedItem as ComboBoxItem;
+            string tag = item != null ? (item.Tag as string) : "CustomImap";
+            int inPort = 993;
+            int outPort = 465;
+            int.TryParse(AccInPortBox.Text, out inPort);
+            int.TryParse(AccOutPortBox.Text, out outPort);
+
+            AccountConfig acc = new AccountConfig();
+            ImapPopSmtpService.ApplyPreset(acc, tag);
+            acc.Email = (AccEmailBox.Text ?? string.Empty).Trim();
+            acc.DisplayName = string.IsNullOrWhiteSpace(AccNameBox.Text) ? acc.Email : AccNameBox.Text.Trim();
+            acc.Username = string.IsNullOrWhiteSpace(AccUserBox.Text) ? acc.Email : AccUserBox.Text.Trim();
+            acc.Password = AccPassBox.Password ?? string.Empty;
+            acc.IncomingHost = (AccInHostBox.Text ?? string.Empty).Trim();
+            acc.IncomingPort = inPort > 0 ? inPort : 993;
+            acc.IncomingSsl = AccInSslCheck.IsChecked == true;
+            acc.OutgoingHost = (AccOutHostBox.Text ?? string.Empty).Trim();
+            acc.OutgoingPort = outPort > 0 ? outPort : 465;
+            acc.OutgoingSsl = AccOutSslCheck.IsChecked == true;
+            acc.OutgoingStartTls = AccOutStartTlsCheck.IsChecked == true;
+            return acc;
+        }
+
+        private async void TestImapBtn_Click(object sender, RoutedEventArgs e)
+        {
+            AccountConfig acc = BuildImapAccountFromForm();
+            if (string.IsNullOrWhiteSpace(acc.Email) || string.IsNullOrWhiteSpace(acc.IncomingHost))
+            {
+                ShowStatus("Enter Email and Incoming Host first.", false);
+                return;
+            }
+            ShowStatus("Testing " + acc.Protocol + " connection to " + acc.IncomingHost + "...", true);
+            string err = await _imap.TestConnectionAsync(acc);
+            if (string.IsNullOrEmpty(err)) ShowStatus("Connection succeeded! Tap SAVE ACCOUNT.", false);
+            else ShowStatus(err, false);
+        }
+
+        private async void SaveImapBtn_Click(object sender, RoutedEventArgs e)
+        {
+            AccountConfig acc = BuildImapAccountFromForm();
+            if (string.IsNullOrWhiteSpace(acc.Email) || string.IsNullOrWhiteSpace(acc.IncomingHost))
+            {
+                ShowStatus("Enter Email and Incoming Host first.", false);
+                return;
+            }
+            _storage.Data.Accounts.Add(acc);
+            await _storage.SaveAsync();
+            AccountOverlay.Visibility = Visibility.Collapsed;
+            RebuildAccountFilters();
+            RenderSettingsAccountsList();
+            MainPivot.SelectedIndex = 1;
+            Log("[AUTH] Added " + acc.Protocol + " account: " + acc.Email);
+            await SyncAllAsync(true);
+        }
+
+        private AccountConfig FindAccount(string id)
+        {
+            return _storage.Data.Accounts.FirstOrDefault(a => a.Id == id);
+        }
+
+        private static string GetMonogram(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "?";
+            string[] parts = name.Trim().Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2)
+                return (parts[0][0].ToString() + parts[parts.Length - 1][0].ToString()).ToUpperInvariant();
+            return parts[0].Substring(0, Math.Min(2, parts[0].Length)).ToUpperInvariant();
+        }
+
+        private static string CleanSenderName(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "(Unknown)";
+            int lt = raw.IndexOf('<');
+            if (lt > 1) return raw.Substring(0, lt).Trim(' ', '"');
+            return raw.Trim();
+        }
+
+        private static string ExtractEmailAddress(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+            int lt = raw.IndexOf('<');
+            int gt = raw.IndexOf('>');
+            if (lt >= 0 && gt > lt) return raw.Substring(lt + 1, gt - lt - 1).Trim();
+            return raw.Trim();
+        }
+
+        private static void CopyToClipboard(string text)
+        {
+            try
+            {
+                DataPackage dp = new DataPackage();
+                dp.SetText(text ?? string.Empty);
+                Clipboard.SetContent(dp);
+            }
+            catch { }
+        }
+
+        private static void SelectComboByText(ComboBox cb, string value)
+        {
+            for (int i = 0; i < cb.Items.Count; i++)
+            {
+                ComboBoxItem item = cb.Items[i] as ComboBoxItem;
+                if (item != null && string.Equals(item.Content.ToString(), value, StringComparison.OrdinalIgnoreCase))
+                {
+                    cb.SelectedIndex = i;
+                    return;
+                }
+            }
+            if (cb.Items.Count > 0) cb.SelectedIndex = 0;
+        }
+
+        private static string GetComboText(ComboBox cb)
+        {
+            ComboBoxItem item = cb.SelectedItem as ComboBoxItem;
+            return item != null ? item.Content.ToString() : string.Empty;
+        }
+    }
+}
