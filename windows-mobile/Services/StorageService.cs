@@ -48,6 +48,8 @@ namespace MetroWorkspaceW10M.Services
                     loaded.Settings.CompactList = GetBool(s, "compactList", false);
                     loaded.Settings.MarkReadOnOpen = GetBool(s, "markReadOnOpen", true);
                     loaded.Settings.ConfirmBeforeDelete = GetBool(s, "confirmBeforeDelete", true);
+                    loaded.Settings.EnableLiveTiles = GetBool(s, "enableLiveTiles", true);
+                    loaded.Settings.EnableToastNotifications = GetBool(s, "enableToastNotifications", true);
                     loaded.Settings.FontSize = GetStr(s, "fontSize", "Normal");
                     loaded.Settings.DefaultSignature = GetStr(s, "defaultSignature", "Sent from Metro Workspace on Windows 10 Mobile");
                 }
@@ -229,6 +231,8 @@ namespace MetroWorkspaceW10M.Services
                 s["compactList"] = JsonValue.CreateBooleanValue(Data.Settings.CompactList);
                 s["markReadOnOpen"] = JsonValue.CreateBooleanValue(Data.Settings.MarkReadOnOpen);
                 s["confirmBeforeDelete"] = JsonValue.CreateBooleanValue(Data.Settings.ConfirmBeforeDelete);
+                s["enableLiveTiles"] = JsonValue.CreateBooleanValue(Data.Settings.EnableLiveTiles);
+                s["enableToastNotifications"] = JsonValue.CreateBooleanValue(Data.Settings.EnableToastNotifications);
                 s["fontSize"] = JsonValue.CreateStringValue(Data.Settings.FontSize ?? "Normal");
                 s["defaultSignature"] = JsonValue.CreateStringValue(Data.Settings.DefaultSignature ?? string.Empty);
                 root["settings"] = s;

@@ -250,6 +250,8 @@ namespace MetroWorkspaceW10M.Models
         public bool CompactList { get; set; }
         public bool MarkReadOnOpen { get; set; }
         public bool ConfirmBeforeDelete { get; set; }
+        public bool EnableLiveTiles { get; set; }
+        public bool EnableToastNotifications { get; set; }
         public string FontSize { get; set; } // Small, Normal, Large
         public string DefaultSignature { get; set; }
 
@@ -268,6 +270,8 @@ namespace MetroWorkspaceW10M.Models
             CompactList = false;
             MarkReadOnOpen = true;
             ConfirmBeforeDelete = true;
+            EnableLiveTiles = true;
+            EnableToastNotifications = true;
             FontSize = "Normal";
             DefaultSignature = "Sent from Metro Workspace on Windows 10 Mobile";
         }

@@ -60,7 +60,7 @@ namespace MetroWorkspaceW10M
             {
                 _storage.Data.Settings.AccentHex = "#00ABA9";
             }
-            Log("[INIT] Metro Workspace v0.0.5.0 (Full Microsoft Entra + Google Suite) ready.");
+            Log("[INIT] Metro Workspace v0.0.6.0 (Live Tiles + Lock Screen + Unlimited Sync) ready.");
             ApplyTheme();
             PopulateSettingsUi();
             RebuildAccountFilters();
@@ -325,9 +325,30 @@ namespace MetroWorkspaceW10M
                 }
             }
 
+            HashSet<string> prevMailKeys = new HashSet<string>();
+            for (int pi = 0; pi < _storage.Data.Messages.Count; pi++)
+            {
+                MailMessageItem pm = _storage.Data.Messages[pi];
+                prevMailKeys.Add((pm.AccountId ?? string.Empty) + "|" + (pm.Uid ?? string.Empty));
+            }
+            bool hadPreviousCache = (prevMailKeys.Count > 0);
+            List<MailMessageItem> newUnreadForToast = new List<MailMessageItem>();
+
             if (freshMsgs.Count > 0 || !string.IsNullOrWhiteSpace(searchQuery))
             {
                 freshMsgs.Sort(delegate (MailMessageItem a, MailMessageItem b) { return b.DateUtcTicks.CompareTo(a.DateUtcTicks); });
+                if (hadPreviousCache && string.IsNullOrWhiteSpace(searchQuery))
+                {
+                    for (int ni = 0; ni < freshMsgs.Count; ni++)
+                    {
+                        MailMessageItem nm = freshMsgs[ni];
+                        string key = (nm.AccountId ?? string.Empty) + "|" + (nm.Uid ?? string.Empty);
+                        if (!nm.IsRead && !prevMailKeys.Contains(key))
+                        {
+                            newUnreadForToast.Add(nm);
+                        }
+                    }
+                }
                 _storage.Data.Messages = freshMsgs;
             }
             if (freshContacts.Count > 0)
@@ -358,6 +379,10 @@ namespace MetroWorkspaceW10M
             await _storage.SaveAsync();
             await UpdateCacheSizeDisplayAsync();
             RenderAllHubs();
+            if (newUnreadForToast.Count > 0)
+            {
+                LiveTileService.ShowNewMailToast(newUnreadForToast, s.EnableToastNotifications);
+            }
 
             if (errors > 0) ShowStatus("Sync finished with " + errors + " error(s). Check Settings console.", false);
             else ShowStatus("Synced " + _storage.Data.Messages.Count + " mails, " + _storage.Data.Contacts.Count + " people, " + _storage.Data.Events.Count + " events, " + _storage.Data.DriveItems.Count + " files.", false);
@@ -397,6 +422,7 @@ namespace MetroWorkspaceW10M
                 HubStatusHeadline.Text = accCount + (accCount == 1 ? " account active" : " accounts active");
                 HubStatusSub.Text = unread + " unread  |  " + _storage.Data.Events.Count + " events  |  " + openTasks + " tasks  |  " + _storage.Data.DriveItems.Count + " files  |  " + _storage.Data.Notes.Count + " notes";
             }
+            LiveTileService.UpdateTileAndBadge(_storage.Data);
         }
 
         private void RebuildAccountFilters()
@@ -1562,6 +1588,8 @@ namespace MetroWorkspaceW10M
             CompactToggle.IsOn = s.CompactList;
             MarkReadToggle.IsOn = s.MarkReadOnOpen;
             ConfirmDeleteToggle.IsOn = s.ConfirmBeforeDelete;
+            LiveTilesToggle.IsOn = s.EnableLiveTiles;
+            ToastsToggle.IsOn = s.EnableToastNotifications;
             DefaultSignatureBox.Text = s.DefaultSignature ?? string.Empty;
 
             RenderSettingsAccountsList();
@@ -1671,10 +1699,13 @@ namespace MetroWorkspaceW10M
             s.CompactList = CompactToggle.IsOn;
             s.MarkReadOnOpen = MarkReadToggle.IsOn;
             s.ConfirmBeforeDelete = ConfirmDeleteToggle.IsOn;
+            s.EnableLiveTiles = LiveTilesToggle.IsOn;
+            s.EnableToastNotifications = ToastsToggle.IsOn;
             s.DefaultSignature = DefaultSignatureBox.Text ?? string.Empty;
 
             await _storage.SaveAsync();
             SetupAutoRefreshTimer();
+            LiveTileService.UpdateTileAndBadge(_storage.Data);
             RenderMailList();
             ShowStatus("Preferences saved.", false);
         }

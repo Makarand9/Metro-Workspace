@@ -50,7 +50,7 @@
                 <Border x:Name="EyebrowAccentDot" Width="8" Height="8" Background="#FF00ABA9" Margin="0,0,8,0" VerticalAlignment="Center" />
                 <TextBlock x:Name="HeaderTitle" Text="METRO WORKSPACE" FontSize="12" FontWeight="Bold" Foreground="#FFFFFFFF" CharacterSpacing="140" VerticalAlignment="Center" />
             </StackPanel>
-            <TextBlock x:Name="HeaderTelemetry" Grid.Column="1" Text="W10M  v0.0.5" FontFamily="Consolas" FontSize="11" Foreground="#FF00ABA9" VerticalAlignment="Center" />
+            <TextBlock x:Name="HeaderTelemetry" Grid.Column="1" Text="W10M  v0.0.6" FontFamily="Consolas" FontSize="11" Foreground="#FF00ABA9" VerticalAlignment="Center" />
         </Grid>
 
         <!-- METRO LIVE STATUS / TOAST STRIP -->
@@ -469,7 +469,9 @@
                                 <ToggleSwitch x:Name="SnippetsToggle" Header="Show Message Snippets" Margin="0,2,0,4" />
                                 <ToggleSwitch x:Name="CompactToggle" Header="Compact List Density" Margin="0,2,0,4" />
                                 <ToggleSwitch x:Name="MarkReadToggle" Header="Mark Read on Open" Margin="0,2,0,4" />
-                                <ToggleSwitch x:Name="ConfirmDeleteToggle" Header="Confirm Before Delete" Margin="0,2,0,8" />
+                                <ToggleSwitch x:Name="ConfirmDeleteToggle" Header="Confirm Before Delete" Margin="0,2,0,4" />
+                                <ToggleSwitch x:Name="LiveTilesToggle" Header="Start Live Tiles &amp; Lock Screen Badge" Margin="0,2,0,4" />
+                                <ToggleSwitch x:Name="ToastsToggle" Header="New Mail Toast Notifications" Margin="0,2,0,8" />
 
                                 <TextBlock Text="Default Email Signature" FontSize="12" Foreground="#FFDDDDDD" Margin="0,0,0,3" />
                                 <TextBox x:Name="DefaultSignatureBox" AcceptsReturn="True" Height="64" Margin="0,0,0,10" FontSize="12" />
@@ -493,7 +495,7 @@
                                     <Button x:Name="CopyLogBtn" Grid.Column="2" Content="COPY CONSOLE" Click="CopyLogBtn_Click" Style="{StaticResource MetroOutlineBtn}" HorizontalAlignment="Stretch" />
                                 </Grid>
                                 <Border Background="#FF000000" BorderBrush="#FF262626" BorderThickness="1" Padding="8">
-                                    <TextBlock x:Name="DiagLogText" Text="[READY] Metro Workspace v0.0.5.0 initialized." FontFamily="Consolas" FontSize="11" Foreground="#FF00E676" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="DiagLogText" Text="[READY] Metro Workspace v0.0.6.0 initialized." FontFamily="Consolas" FontSize="11" Foreground="#FF00E676" TextWrapping="Wrap" />
                                 </Border>
                             </StackPanel>
                         </Border>
