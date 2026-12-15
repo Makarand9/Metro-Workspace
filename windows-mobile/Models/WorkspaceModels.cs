@@ -187,6 +187,54 @@ namespace MetroWorkspaceW10M.Models
         }
     }
 
+    public class OneDriveItem
+    {
+        public string Id { get; set; }
+        public string AccountId { get; set; }
+        public string Name { get; set; }
+        public bool IsFolder { get; set; }
+        public long SizeBytes { get; set; }
+        public string SizeText { get; set; }
+        public string ModifiedText { get; set; }
+        public string ParentId { get; set; }
+        public string WebUrl { get; set; }
+
+        public OneDriveItem()
+        {
+            Id = string.Empty;
+            AccountId = string.Empty;
+            Name = string.Empty;
+            IsFolder = false;
+            SizeBytes = 0;
+            SizeText = string.Empty;
+            ModifiedText = string.Empty;
+            ParentId = string.Empty;
+            WebUrl = string.Empty;
+        }
+    }
+
+    public class NoteItem
+    {
+        public string Id { get; set; }
+        public string AccountId { get; set; }
+        public string Title { get; set; }
+        public string SectionName { get; set; }
+        public string ModifiedText { get; set; }
+        public string ContentText { get; set; }
+        public string Source { get; set; }
+
+        public NoteItem()
+        {
+            Id = string.Empty;
+            AccountId = string.Empty;
+            Title = "(Untitled Note)";
+            SectionName = "Quick Notes";
+            ModifiedText = string.Empty;
+            ContentText = string.Empty;
+            Source = "OneNote";
+        }
+    }
+
     public class WorkspaceSettings
     {
         public string Theme { get; set; }
@@ -208,7 +256,7 @@ namespace MetroWorkspaceW10M.Models
         public WorkspaceSettings()
         {
             Theme = "AMOLED Black";
-            AccentHex = "#0078D7";
+            AccentHex = "#00ABA9";
             GoogleClientId = string.Empty;
             GoogleClientSecret = string.Empty;
             MicrosoftClientId = string.Empty;
@@ -233,6 +281,8 @@ namespace MetroWorkspaceW10M.Models
         public List<ContactItem> Contacts { get; set; }
         public List<CalendarEventItem> Events { get; set; }
         public List<TaskItem> Tasks { get; set; }
+        public List<OneDriveItem> DriveItems { get; set; }
+        public List<NoteItem> Notes { get; set; }
 
         public WorkspaceStoreData()
         {
@@ -242,6 +292,8 @@ namespace MetroWorkspaceW10M.Models
             Contacts = new List<ContactItem>();
             Events = new List<CalendarEventItem>();
             Tasks = new List<TaskItem>();
+            DriveItems = new List<OneDriveItem>();
+            Notes = new List<NoteItem>();
         }
     }
 }

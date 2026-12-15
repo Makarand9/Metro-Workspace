@@ -36,7 +36,7 @@ namespace MetroWorkspaceW10M.Services
                 {
                     JsonObject s = root["settings"].GetObject();
                     loaded.Settings.Theme = GetStr(s, "theme", "AMOLED Black");
-                    loaded.Settings.AccentHex = GetStr(s, "accentHex", "#0078D7");
+                    loaded.Settings.AccentHex = GetStr(s, "accentHex", "#00ABA9");
                     loaded.Settings.GoogleClientId = GetStr(s, "googleClientId", string.Empty);
                     loaded.Settings.GoogleClientSecret = GetStr(s, "googleClientSecret", string.Empty);
                     loaded.Settings.MicrosoftClientId = GetStr(s, "microsoftClientId", string.Empty);
@@ -182,6 +182,25 @@ namespace MetroWorkspaceW10M.Services
                     }
                 }
 
+                if (root.ContainsKey("notes") && root["notes"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray arr = root["notes"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject n = arr[i].GetObject();
+                        loaded.Notes.Add(new NoteItem
+                        {
+                            Id = GetStr(n, "id", string.Empty),
+                            AccountId = GetStr(n, "accountId", string.Empty),
+                            Title = GetStr(n, "title", "(Untitled Note)"),
+                            SectionName = GetStr(n, "sectionName", "Quick Notes"),
+                            ModifiedText = GetStr(n, "modifiedText", string.Empty),
+                            ContentText = GetStr(n, "contentText", string.Empty),
+                            Source = GetStr(n, "source", "OneNote")
+                        });
+                    }
+                }
+
                 Data = loaded;
             }
             catch
@@ -198,7 +217,7 @@ namespace MetroWorkspaceW10M.Services
 
                 JsonObject s = new JsonObject();
                 s["theme"] = JsonValue.CreateStringValue(Data.Settings.Theme ?? "AMOLED Black");
-                s["accentHex"] = JsonValue.CreateStringValue(Data.Settings.AccentHex ?? "#0078D7");
+                s["accentHex"] = JsonValue.CreateStringValue(Data.Settings.AccentHex ?? "#00ABA9");
                 s["googleClientId"] = JsonValue.CreateStringValue(Data.Settings.GoogleClientId ?? string.Empty);
                 s["googleClientSecret"] = JsonValue.CreateStringValue(Data.Settings.GoogleClientSecret ?? string.Empty);
                 s["microsoftClientId"] = JsonValue.CreateStringValue(Data.Settings.MicrosoftClientId ?? string.Empty);
@@ -249,7 +268,6 @@ namespace MetroWorkspaceW10M.Services
                 }
                 root["accounts"] = accArr;
 
-                // Cap persisted messages at 400 to keep Lumia 930 fast and light
                 JsonArray msgArr = new JsonArray();
                 int msgCap = Math.Min(400, Data.Messages.Count);
                 for (int i = 0; i < msgCap; i++)
@@ -337,6 +355,25 @@ namespace MetroWorkspaceW10M.Services
                 }
                 root["tasks"] = tkArr;
 
+                JsonArray noteArr = new JsonArray();
+                int noteCap = Math.Min(150, Data.Notes.Count);
+                for (int i = 0; i < noteCap; i++)
+                {
+                    NoteItem n = Data.Notes[i];
+                    JsonObject jo = new JsonObject();
+                    jo["id"] = JsonValue.CreateStringValue(n.Id ?? string.Empty);
+                    jo["accountId"] = JsonValue.CreateStringValue(n.AccountId ?? string.Empty);
+                    jo["title"] = JsonValue.CreateStringValue(n.Title ?? string.Empty);
+                    jo["sectionName"] = JsonValue.CreateStringValue(n.SectionName ?? "Quick Notes");
+                    jo["modifiedText"] = JsonValue.CreateStringValue(n.ModifiedText ?? string.Empty);
+                    string ct = n.ContentText ?? string.Empty;
+                    if (ct.Length > 8000) ct = ct.Substring(0, 8000);
+                    jo["contentText"] = JsonValue.CreateStringValue(ct);
+                    jo["source"] = JsonValue.CreateStringValue(n.Source ?? "OneNote");
+                    noteArr.Add(jo);
+                }
+                root["notes"] = noteArr;
+
                 StorageFolder folder = ApplicationData.Current.LocalFolder;
                 StorageFile file = await folder.CreateFileAsync(StoreFileName, CreationCollisionOption.ReplaceExisting);
                 await FileIO.WriteTextAsync(file, root.Stringify());
@@ -366,6 +403,8 @@ namespace MetroWorkspaceW10M.Services
             Data.Contacts.Clear();
             Data.Events.Clear();
             Data.Tasks.Clear();
+            Data.DriveItems.Clear();
+            Data.Notes.Clear();
             await SaveAsync();
         }
 

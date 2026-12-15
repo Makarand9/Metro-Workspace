@@ -1,11 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading.Tasks;
 using MetroWorkspaceW10M.Models;
 using MetroWorkspaceW10M.Services;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
+using Windows.Storage;
+using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
@@ -33,6 +38,12 @@ namespace MetroWorkspaceW10M
         private DispatcherTimer _autoSyncTimer;
         private readonly List<string> _diagLog = new List<string>();
 
+        // OneDrive navigation stack
+        private readonly Stack<string> _driveFolderIds = new Stack<string>();
+        private readonly Stack<string> _driveFolderNames = new Stack<string>();
+        private string _currentDriveFolderId = string.Empty;
+        private string _currentDrivePath = "ONEDRIVE / ROOT";
+
         private static readonly string[] Folders = new string[] { "INBOX", "SENT", "STARRED", "DRAFTS", "TRASH", "ALL" };
 
         public MainPage()
@@ -49,7 +60,7 @@ namespace MetroWorkspaceW10M
             {
                 _storage.Data.Settings.AccentHex = "#00ABA9";
             }
-            Log("[INIT] Metro Workspace v0.0.2.0 (Lumia Metro Pivot UI) ready.");
+            Log("[INIT] Metro Workspace v0.0.4.0 (Full Microsoft Entra + Google Suite) ready.");
             ApplyTheme();
             PopulateSettingsUi();
             RebuildAccountFilters();
@@ -79,6 +90,11 @@ namespace MetroWorkspaceW10M
             else if (ReaderOverlay.Visibility == Visibility.Visible)
             {
                 ReaderOverlay.Visibility = Visibility.Collapsed;
+                e.Handled = true;
+            }
+            else if (NoteReaderOverlay.Visibility == Visibility.Visible)
+            {
+                NoteReaderOverlay.Visibility = Visibility.Collapsed;
                 e.Handled = true;
             }
             else if (MainPivot.SelectedIndex != 0)
@@ -140,6 +156,7 @@ namespace MetroWorkspaceW10M
             ReaderOverlay.Background = _palette.BackgroundBrush;
             ComposeOverlay.Background = _palette.BackgroundBrush;
             AccountOverlay.Background = _palette.BackgroundBrush;
+            NoteReaderOverlay.Background = _palette.BackgroundBrush;
         }
 
         private void SetupAutoRefreshTimer()
@@ -161,7 +178,7 @@ namespace MetroWorkspaceW10M
 
         private void MainPivot_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (MainPivot.SelectedIndex == 5)
+            if (MainPivot.SelectedIndex == 7)
             {
                 PopulateSettingsUi();
             }
@@ -171,7 +188,9 @@ namespace MetroWorkspaceW10M
         private void TilePeopleBtn_Click(object sender, RoutedEventArgs e) { MainPivot.SelectedIndex = 2; }
         private void TileCalBtn_Click(object sender, RoutedEventArgs e) { MainPivot.SelectedIndex = 3; }
         private void TileTasksBtn_Click(object sender, RoutedEventArgs e) { MainPivot.SelectedIndex = 4; }
-        private void HubOAuthBtn_Click(object sender, RoutedEventArgs e) { PopulateSettingsUi(); MainPivot.SelectedIndex = 5; }
+        private void TileFilesBtn_Click(object sender, RoutedEventArgs e) { MainPivot.SelectedIndex = 5; }
+        private void TileNotesBtn_Click(object sender, RoutedEventArgs e) { MainPivot.SelectedIndex = 6; }
+        private void HubOAuthBtn_Click(object sender, RoutedEventArgs e) { PopulateSettingsUi(); MainPivot.SelectedIndex = 7; }
 
         private void SearchToggleBtn_Click(object sender, RoutedEventArgs e)
         {
@@ -204,6 +223,8 @@ namespace MetroWorkspaceW10M
             List<ContactItem> freshContacts = new List<ContactItem>();
             List<CalendarEventItem> freshEvents = new List<CalendarEventItem>();
             List<TaskItem> freshTasks = new List<TaskItem>();
+            List<OneDriveItem> freshDrive = new List<OneDriveItem>();
+            List<NoteItem> freshNotes = new List<NoteItem>();
 
             WorkspaceSettings s = _storage.Data.Settings;
             int errors = 0;
@@ -240,7 +261,7 @@ namespace MetroWorkspaceW10M
                         {
                             List<TaskItem> tk = await _google.FetchTasksAsync(acc, s.GoogleClientId, s.GoogleClientSecret);
                             freshTasks.AddRange(tk);
-                            Log("[OK] Tasks (" + acc.Email + "): " + tk.Count + " tasks.");
+                            Log("[OK] Google Tasks (" + acc.Email + "): " + tk.Count + " tasks.");
                         }
                     }
                     else if (acc.Provider == "MicrosoftGraph")
@@ -255,11 +276,29 @@ namespace MetroWorkspaceW10M
                         {
                             List<ContactItem> c = await _msGraph.FetchContactsAsync(acc, s.MicrosoftClientId);
                             freshContacts.AddRange(c);
+                            Log("[OK] MS Contacts (" + acc.Email + "): " + c.Count + " contacts.");
                         }
                         if (acc.SyncCalendar && string.IsNullOrWhiteSpace(searchQuery))
                         {
                             List<CalendarEventItem> ev = await _msGraph.FetchCalendarEventsAsync(acc, s.MicrosoftClientId, 30);
                             freshEvents.AddRange(ev);
+                            Log("[OK] MS Calendar (" + acc.Email + "): " + ev.Count + " events.");
+                        }
+                        if (acc.SyncTasks && string.IsNullOrWhiteSpace(searchQuery))
+                        {
+                            List<TaskItem> tk = await _msGraph.FetchTodoTasksAsync(acc, s.MicrosoftClientId);
+                            freshTasks.AddRange(tk);
+                            Log("[OK] MS To Do (" + acc.Email + "): " + tk.Count + " tasks.");
+                        }
+                        if (string.IsNullOrWhiteSpace(searchQuery))
+                        {
+                            List<OneDriveItem> dr = await _msGraph.FetchOneDriveItemsAsync(acc, s.MicrosoftClientId, _currentDriveFolderId);
+                            freshDrive.AddRange(dr);
+                            Log("[OK] OneDrive (" + acc.Email + "): " + dr.Count + " items.");
+
+                            List<NoteItem> nt = await _msGraph.FetchOneNotePagesAsync(acc, s.MicrosoftClientId);
+                            freshNotes.AddRange(nt);
+                            Log("[OK] OneNote (" + acc.Email + "): " + nt.Count + " notes.");
                         }
                     }
                     else
@@ -305,13 +344,23 @@ namespace MetroWorkspaceW10M
             {
                 _storage.Data.Tasks = freshTasks;
             }
+            if (freshDrive.Count > 0)
+            {
+                _storage.Data.DriveItems = freshDrive;
+            }
+            if (freshNotes.Count > 0)
+            {
+                List<NoteItem> localNotes = _storage.Data.Notes.Where(n => n.Source == "Local").ToList();
+                freshNotes.AddRange(localNotes);
+                _storage.Data.Notes = freshNotes;
+            }
 
             await _storage.SaveAsync();
             await UpdateCacheSizeDisplayAsync();
             RenderAllHubs();
 
             if (errors > 0) ShowStatus("Sync finished with " + errors + " error(s). Check Settings console.", false);
-            else ShowStatus("Synced " + _storage.Data.Messages.Count + " mails, " + _storage.Data.Contacts.Count + " people, " + _storage.Data.Events.Count + " events.", false);
+            else ShowStatus("Synced " + _storage.Data.Messages.Count + " mails, " + _storage.Data.Contacts.Count + " people, " + _storage.Data.Events.Count + " events, " + _storage.Data.DriveItems.Count + " files.", false);
         }
 
         private void RenderAllHubs()
@@ -321,6 +370,8 @@ namespace MetroWorkspaceW10M
             RenderPeopleList();
             RenderCalendarList();
             RenderTasksList();
+            RenderDriveList();
+            RenderNotesList();
             RenderSettingsAccountsList();
         }
 
@@ -332,17 +383,19 @@ namespace MetroWorkspaceW10M
             TilePeopleCount.Text = _storage.Data.Contacts.Count.ToString();
             TileCalCount.Text = _storage.Data.Events.Count.ToString();
             TileTasksCount.Text = openTasks.ToString();
+            TileFilesCount.Text = _storage.Data.DriveItems.Count.ToString();
+            TileNotesCount.Text = _storage.Data.Notes.Count.ToString();
 
             int accCount = _storage.Data.Accounts.Count;
             if (accCount == 0)
             {
                 HubStatusHeadline.Text = "No accounts linked yet";
-                HubStatusSub.Text = "Tap OAUTH KEYS to save your Google Client ID & Secret, then tap + ADD ACCOUNT to connect Gmail, People, Calendar & Tasks.";
+                HubStatusSub.Text = "Tap OAUTH KEYS to save your Google or Microsoft Entra ID keys, then tap + ADD ACCOUNT to connect Mail, People, Calendar, To Do, OneDrive & OneNote.";
             }
             else
             {
                 HubStatusHeadline.Text = accCount + (accCount == 1 ? " account active" : " accounts active");
-                HubStatusSub.Text = unread + " unread mail  |  " + _storage.Data.Contacts.Count + " contacts  |  " + _storage.Data.Events.Count + " events  |  " + openTasks + " tasks";
+                HubStatusSub.Text = unread + " unread  |  " + _storage.Data.Events.Count + " events  |  " + openTasks + " tasks  |  " + _storage.Data.DriveItems.Count + " files  |  " + _storage.Data.Notes.Count + " notes";
             }
         }
 
@@ -430,7 +483,7 @@ namespace MetroWorkspaceW10M
                 sp.Children.Add(new TextBlock { Text = "NO MAIL ACCOUNTS LINKED", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = _palette.AccentBrush, CharacterSpacing = 100 });
                 sp.Children.Add(new TextBlock
                 {
-                    Text = "Add Google Workspace OAuth, Outlook Device Code, or any IMAP/POP3 account to populate your unified Metro inbox.",
+                    Text = "Add Google Workspace OAuth, Microsoft Entra ID / Outlook, or any IMAP/POP3 account to populate your unified Metro inbox.",
                     FontSize = 13,
                     Foreground = _palette.TextSecondaryBrush,
                     TextWrapping = TextWrapping.Wrap,
@@ -770,7 +823,7 @@ namespace MetroWorkspaceW10M
             }
         }
 
-        // PEOPLE HUB (CLASSIC WINDOWS PHONE 44x44 SQUARE MONOGRAM TILES)
+        // ==================== PEOPLE HUB ====================
         private void PeopleSearchBox_TextChanged(object sender, TextChangedEventArgs e) { RenderPeopleList(); }
 
         private void RenderPeopleList()
@@ -787,7 +840,7 @@ namespace MetroWorkspaceW10M
             {
                 PeopleListPanel.Children.Add(new TextBlock
                 {
-                    Text = "No contacts synced yet. Connect Google OAuth or Outlook and tap sync.",
+                    Text = "No contacts synced yet. Connect Google OAuth or Microsoft Entra ID and tap sync.",
                     FontSize = 13,
                     Foreground = _palette.TextSecondaryBrush,
                     Margin = new Thickness(2, 16, 2, 0),
@@ -811,7 +864,6 @@ namespace MetroWorkspaceW10M
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                // Classic 44x44 sharp square Metro People tile
                 Border tile = new Border
                 {
                     Width = 44,
@@ -877,7 +929,7 @@ namespace MetroWorkspaceW10M
             ShowStatus("Exported " + count + " contacts to Lumia People app.", false);
         }
 
-        // CALENDAR HUB (CLASSIC 52x52 METRO DATE-BLOCK TILES)
+        // ==================== CALENDAR HUB ====================
         private void ToggleNewEventBtn_Click(object sender, RoutedEventArgs e)
         {
             NewEventForm.Visibility = (NewEventForm.Visibility == Visibility.Visible) ? Visibility.Collapsed : Visibility.Visible;
@@ -888,9 +940,10 @@ namespace MetroWorkspaceW10M
         private async void SaveEventBtn_Click(object sender, RoutedEventArgs e)
         {
             AccountConfig gAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
-            if (gAcc == null)
+            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+            if (gAcc == null && msAcc == null)
             {
-                ShowStatus("Connect a Google OAuth account first to create events.", false);
+                ShowStatus("Connect Google OAuth or Microsoft Entra ID first to create events.", false);
                 return;
             }
             if (string.IsNullOrWhiteSpace(EventTitleBox.Text))
@@ -903,8 +956,19 @@ namespace MetroWorkspaceW10M
             {
                 dt = DateTime.Now.AddHours(1);
             }
-            ShowStatus("Creating event in Google Calendar...", true);
-            string err = await _google.CreateCalendarEventAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, EventTitleBox.Text.Trim(), dt, 60, EventLocationBox.Text.Trim());
+
+            string err = string.Empty;
+            if (gAcc != null)
+            {
+                ShowStatus("Creating event in Google Calendar...", true);
+                err = await _google.CreateCalendarEventAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, EventTitleBox.Text.Trim(), dt, 60, EventLocationBox.Text.Trim());
+            }
+            else if (msAcc != null)
+            {
+                ShowStatus("Creating event in Outlook Calendar...", true);
+                err = await _msGraph.CreateCalendarEventAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, EventTitleBox.Text.Trim(), dt, 60, EventLocationBox.Text.Trim());
+            }
+
             if (string.IsNullOrEmpty(err))
             {
                 EventTitleBox.Text = string.Empty;
@@ -980,7 +1044,7 @@ namespace MetroWorkspaceW10M
             }
         }
 
-        // TASKS HUB
+        // ==================== TASKS HUB (GOOGLE TASKS + MICROSOFT TO DO) ====================
         private async void AddTaskBtn_Click(object sender, RoutedEventArgs e)
         {
             string title = (NewTaskBox.Text ?? string.Empty).Trim();
@@ -988,10 +1052,23 @@ namespace MetroWorkspaceW10M
             NewTaskBox.Text = string.Empty;
 
             AccountConfig gAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
+            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+
             if (gAcc != null)
             {
                 ShowStatus("Saving task to Google Tasks...", true);
                 string err = await _google.AddTaskAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, title, string.Empty);
+                if (string.IsNullOrEmpty(err))
+                {
+                    await SyncAllAsync(false);
+                    return;
+                }
+                ShowStatus(err, false);
+            }
+            else if (msAcc != null)
+            {
+                ShowStatus("Saving task to Microsoft To Do...", true);
+                string err = await _msGraph.AddTodoTaskAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, title);
                 if (string.IsNullOrEmpty(err))
                 {
                     await SyncAllAsync(false);
@@ -1015,7 +1092,7 @@ namespace MetroWorkspaceW10M
             {
                 TasksListPanel.Children.Add(new TextBlock
                 {
-                    Text = "No tasks yet. Type a task above or sync Google Tasks.",
+                    Text = "No tasks yet. Type a task above or sync Google Tasks / Microsoft To Do.",
                     FontSize = 13,
                     Foreground = _palette.TextSecondaryBrush,
                     Margin = new Thickness(2, 16, 2, 0),
@@ -1034,6 +1111,7 @@ namespace MetroWorkspaceW10M
                     BorderThickness = new Thickness(0, 0, 0, 1),
                     Padding = new Thickness(0, 8, 0, 8)
                 };
+                StackPanel sp = new StackPanel();
                 CheckBox cb = new CheckBox
                 {
                     Content = tk.Title + (string.IsNullOrWhiteSpace(tk.DueText) ? string.Empty : ("  [" + tk.DueText + "]")),
@@ -1046,21 +1124,426 @@ namespace MetroWorkspaceW10M
                 cb.Click += async delegate
                 {
                     captured.IsCompleted = cb.IsChecked == true;
-                    AccountConfig gAcc = FindAccount(captured.AccountId);
-                    if (gAcc != null && gAcc.Provider == "GoogleOAuth")
+                    AccountConfig acc = FindAccount(captured.AccountId);
+                    if (acc != null && acc.Provider == "GoogleOAuth")
                     {
-                        await _google.ToggleTaskCompleteAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, captured);
+                        await _google.ToggleTaskCompleteAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, captured);
+                    }
+                    else if (acc != null && acc.Provider == "MicrosoftGraph")
+                    {
+                        await _msGraph.ToggleTodoTaskAsync(acc, _storage.Data.Settings.MicrosoftClientId, captured);
                     }
                     await _storage.SaveAsync();
                     UpdateLiveTiles();
                     RenderTasksList();
                 };
-                row.Child = cb;
+                sp.Children.Add(cb);
+                sp.Children.Add(new TextBlock
+                {
+                    Text = (tk.Source ?? "Local").ToUpperInvariant(),
+                    FontSize = 10,
+                    Foreground = _palette.TextSecondaryBrush,
+                    Margin = new Thickness(32, -2, 0, 0)
+                });
+                row.Child = sp;
                 TasksListPanel.Children.Add(row);
             }
         }
 
-        // SETTINGS & ACCOUNT WIZARD
+        // ==================== FILES HUB (ONEDRIVE FILE MANAGER & PHOTO BACKUP) ====================
+        private void DriveNewFolderToggleBtn_Click(object sender, RoutedEventArgs e)
+        {
+            NewFolderForm.Visibility = (NewFolderForm.Visibility == Visibility.Visible) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private async void CreateFolderBtn_Click(object sender, RoutedEventArgs e)
+        {
+            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+            if (msAcc == null)
+            {
+                ShowStatus("Connect a Microsoft Entra / Outlook account first.", false);
+                return;
+            }
+            string name = (NewFolderNameBox.Text ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                ShowStatus("Enter a folder name.", false);
+                return;
+            }
+            ShowStatus("Creating OneDrive folder...", true);
+            string err = await _msGraph.CreateOneDriveFolderAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, _currentDriveFolderId, name);
+            if (string.IsNullOrEmpty(err))
+            {
+                NewFolderNameBox.Text = string.Empty;
+                NewFolderForm.Visibility = Visibility.Collapsed;
+                await RefreshOneDriveFolderAsync();
+            }
+            else
+            {
+                ShowStatus(err, false);
+            }
+        }
+
+        private async void DriveUploadBtn_Click(object sender, RoutedEventArgs e)
+        {
+            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+            if (msAcc == null)
+            {
+                ShowStatus("Connect a Microsoft Entra / Outlook account first to upload to OneDrive.", false);
+                return;
+            }
+            try
+            {
+                FileOpenPicker picker = new FileOpenPicker();
+                picker.ViewMode = PickerViewMode.Thumbnail;
+                picker.SuggestedStartLocation = PickerLocationId.PicturesLibrary;
+                picker.FileTypeFilter.Add("*");
+                StorageFile file = await picker.PickSingleFileAsync();
+                if (file == null) return;
+
+                ShowStatus("Uploading " + file.Name + " to OneDrive...", true);
+                IBuffer buf = await FileIO.ReadBufferAsync(file);
+                byte[] bytes = buf.ToArray();
+                string err = await _msGraph.UploadFileToOneDriveAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, _currentDriveFolderId, file.Name, bytes);
+                if (string.IsNullOrEmpty(err))
+                {
+                    Log("[OK] Uploaded to OneDrive: " + file.Name + " (" + bytes.Length + " bytes)");
+                    await RefreshOneDriveFolderAsync();
+                    ShowStatus("Uploaded " + file.Name + " to OneDrive!", false);
+                }
+                else
+                {
+                    Log("[ERR] OneDrive upload: " + err);
+                    ShowStatus(err, false);
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Upload failed: " + ex.Message, false);
+            }
+        }
+
+        private async void DriveUpBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_driveFolderIds.Count > 0)
+            {
+                _currentDriveFolderId = _driveFolderIds.Pop();
+                _currentDrivePath = _driveFolderNames.Count > 0 ? _driveFolderNames.Pop() : "ONEDRIVE / ROOT";
+            }
+            else
+            {
+                _currentDriveFolderId = string.Empty;
+                _currentDrivePath = "ONEDRIVE / ROOT";
+            }
+            await RefreshOneDriveFolderAsync();
+        }
+
+        private async Task RefreshOneDriveFolderAsync()
+        {
+            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+            if (msAcc == null) return;
+            ShowStatus("Loading OneDrive folder...", true);
+            List<OneDriveItem> items = await _msGraph.FetchOneDriveItemsAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, _currentDriveFolderId);
+            _storage.Data.DriveItems = items;
+            DrivePathText.Text = _currentDrivePath;
+            DriveUpBtn.Visibility = _driveFolderIds.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            UpdateLiveTiles();
+            RenderDriveList();
+            ShowStatus("Loaded " + items.Count + " OneDrive items.", false);
+        }
+
+        private void RenderDriveList()
+        {
+            DriveListPanel.Children.Clear();
+            DrivePathText.Text = _currentDrivePath;
+            DriveUpBtn.Visibility = _driveFolderIds.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+            if (msAcc == null)
+            {
+                DriveListPanel.Children.Add(new TextBlock
+                {
+                    Text = "Connect a Microsoft Entra ID / Outlook account to browse OneDrive files, upload Lumia photos, and convert Office documents to PDF.",
+                    FontSize = 13,
+                    Foreground = _palette.TextSecondaryBrush,
+                    Margin = new Thickness(2, 16, 2, 0),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                return;
+            }
+
+            if (_storage.Data.DriveItems.Count == 0)
+            {
+                DriveListPanel.Children.Add(new TextBlock
+                {
+                    Text = "This OneDrive folder is empty. Tap sync or UPLOAD FILE / PHOTO above.",
+                    FontSize = 13,
+                    Foreground = _palette.TextSecondaryBrush,
+                    Margin = new Thickness(2, 16, 2, 0),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                return;
+            }
+
+            for (int i = 0; i < _storage.Data.DriveItems.Count; i++)
+            {
+                OneDriveItem it = _storage.Data.DriveItems[i];
+                Border row = new Border
+                {
+                    Background = _palette.BackgroundBrush,
+                    BorderBrush = _palette.BorderBrush,
+                    BorderThickness = new Thickness(0, 0, 0, 1),
+                    Padding = new Thickness(0, 8, 0, 8)
+                };
+
+                Grid g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Border iconTile = new Border
+                {
+                    Width = 38,
+                    Height = 38,
+                    Background = it.IsFolder ? new SolidColorBrush(Color.FromArgb(255, 0, 120, 215)) : _palette.SurfaceAltBrush,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                iconTile.Child = new TextBlock
+                {
+                    FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                    Text = it.IsFolder ? "\uE8B7" : "\uE8A5",
+                    FontSize = 16,
+                    Foreground = new SolidColorBrush(Colors.White),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(iconTile, 0);
+                g.Children.Add(iconTile);
+
+                StackPanel info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                info.Children.Add(new TextBlock { Text = it.Name, FontSize = 15, FontWeight = FontWeights.Light, Foreground = _palette.TextPrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis });
+                info.Children.Add(new TextBlock { Text = it.SizeText + (string.IsNullOrWhiteSpace(it.ModifiedText) ? string.Empty : ("  |  " + it.ModifiedText)), FontSize = 11, Foreground = _palette.TextSecondaryBrush });
+                Grid.SetColumn(info, 1);
+                g.Children.Add(info);
+
+                StackPanel acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                OneDriveItem captured = it;
+
+                if (it.IsFolder)
+                {
+                    Button openBtn = new Button { Content = "OPEN", FontSize = 11, Background = _palette.AccentBrush, Foreground = new SolidColorBrush(Colors.White), BorderThickness = new Thickness(0), Padding = new Thickness(10, 6, 10, 6) };
+                    openBtn.Click += async delegate
+                    {
+                        _driveFolderIds.Push(_currentDriveFolderId);
+                        _driveFolderNames.Push(_currentDrivePath);
+                        _currentDriveFolderId = captured.Id;
+                        _currentDrivePath = _currentDrivePath + " / " + captured.Name.ToUpperInvariant();
+                        await RefreshOneDriveFolderAsync();
+                    };
+                    acts.Children.Add(openBtn);
+                }
+                else
+                {
+                    string lower = (it.Name ?? string.Empty).ToLowerInvariant();
+                    if (lower.EndsWith(".docx") || lower.EndsWith(".xlsx") || lower.EndsWith(".pptx") || lower.EndsWith(".doc") || lower.EndsWith(".xls") || lower.EndsWith(".ppt"))
+                    {
+                        Button pdfBtn = new Button { Content = "PDF", FontSize = 11, Background = new SolidColorBrush(Colors.Transparent), Foreground = _palette.TextPrimaryBrush, BorderBrush = _palette.TextPrimaryBrush, BorderThickness = new Thickness(2), Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(0, 0, 4, 0) };
+                        pdfBtn.Click += async delegate { await DownloadOneDriveItemAsync(captured, true); };
+                        acts.Children.Add(pdfBtn);
+                    }
+
+                    Button dlBtn = new Button { Content = "SAVE", FontSize = 11, Background = _palette.AccentBrush, Foreground = new SolidColorBrush(Colors.White), BorderThickness = new Thickness(0), Padding = new Thickness(10, 6, 10, 6) };
+                    dlBtn.Click += async delegate { await DownloadOneDriveItemAsync(captured, false); };
+                    acts.Children.Add(dlBtn);
+                }
+
+                Grid.SetColumn(acts, 2);
+                g.Children.Add(acts);
+
+                row.Child = g;
+                DriveListPanel.Children.Add(row);
+            }
+        }
+
+        private async Task DownloadOneDriveItemAsync(OneDriveItem item, bool asPdf)
+        {
+            AccountConfig msAcc = FindAccount(item.AccountId);
+            if (msAcc == null) msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+            if (msAcc == null) return;
+
+            string outName = asPdf ? (Path.GetFileNameWithoutExtension(item.Name) + ".pdf") : item.Name;
+            ShowStatus("Downloading " + outName + "...", true);
+            byte[] data = await _msGraph.DownloadOneDriveFileAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, item.Id, asPdf);
+            if (data == null || data.Length == 0)
+            {
+                ShowStatus("Download failed for " + outName + ".", false);
+                return;
+            }
+
+            try
+            {
+                string ext = Path.GetExtension(outName);
+                if (string.IsNullOrWhiteSpace(ext)) ext = ".bin";
+                FileSavePicker savePicker = new FileSavePicker();
+                savePicker.SuggestedStartLocation = PickerLocationId.Downloads;
+                savePicker.SuggestedFileName = Path.GetFileNameWithoutExtension(outName);
+                savePicker.FileTypeChoices.Add("File", new List<string>() { ext });
+                StorageFile target = await savePicker.PickSaveFileAsync();
+                if (target != null)
+                {
+                    await FileIO.WriteBytesAsync(target, data);
+                    Log("[OK] Saved OneDrive file: " + target.Name);
+                    ShowStatus("Saved " + target.Name + " to your Lumia!", false);
+                }
+                else
+                {
+                    ShowStatus("Download canceled.", false);
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Save failed: " + ex.Message, false);
+            }
+        }
+
+        // ==================== NOTES HUB (ONENOTE & LOCAL NOTES) ====================
+        private void ToggleNewNoteBtn_Click(object sender, RoutedEventArgs e)
+        {
+            NewNoteForm.Visibility = (NewNoteForm.Visibility == Visibility.Visible) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private async void SaveNoteBtn_Click(object sender, RoutedEventArgs e)
+        {
+            string title = (NoteTitleBox.Text ?? string.Empty).Trim();
+            string body = (NoteBodyBox.Text ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body))
+            {
+                ShowStatus("Enter a note title or text.", false);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(title)) title = "Metro Note";
+
+            AccountConfig msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+            if (msAcc != null)
+            {
+                ShowStatus("Saving note to OneNote...", true);
+                string err = await _msGraph.CreateOneNotePageAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, title, body);
+                if (string.IsNullOrEmpty(err))
+                {
+                    NoteTitleBox.Text = string.Empty;
+                    NoteBodyBox.Text = string.Empty;
+                    NewNoteForm.Visibility = Visibility.Collapsed;
+                    Log("[OK] Saved OneNote page: " + title);
+                    await SyncAllAsync(false);
+                    ShowStatus("Note saved to OneNote!", false);
+                    return;
+                }
+                ShowStatus(err, false);
+            }
+            else
+            {
+                _storage.Data.Notes.Insert(0, new NoteItem
+                {
+                    Id = Guid.NewGuid().ToString("N"),
+                    Title = title,
+                    SectionName = "Local Notes",
+                    ModifiedText = DateTime.Now.ToString("MMM d, h:mm tt"),
+                    ContentText = body,
+                    Source = "Local"
+                });
+                NoteTitleBox.Text = string.Empty;
+                NoteBodyBox.Text = string.Empty;
+                NewNoteForm.Visibility = Visibility.Collapsed;
+                await _storage.SaveAsync();
+                UpdateLiveTiles();
+                RenderNotesList();
+                ShowStatus("Note saved locally on Lumia.", false);
+            }
+        }
+
+        private void RenderNotesList()
+        {
+            NotesListPanel.Children.Clear();
+            if (_storage.Data.Notes.Count == 0)
+            {
+                NotesListPanel.Children.Add(new TextBlock
+                {
+                    Text = "No notes yet. Tap + NEW NOTE above or connect Microsoft Entra ID to sync your OneNote pages.",
+                    FontSize = 13,
+                    Foreground = _palette.TextSecondaryBrush,
+                    Margin = new Thickness(2, 16, 2, 0),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                return;
+            }
+
+            for (int i = 0; i < _storage.Data.Notes.Count; i++)
+            {
+                NoteItem n = _storage.Data.Notes[i];
+                Border row = new Border
+                {
+                    Background = _palette.SurfaceBrush,
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(255, 119, 25, 170)),
+                    BorderThickness = new Thickness(3, 0, 0, 0),
+                    Margin = new Thickness(0, 0, 0, 8)
+                };
+
+                Button tapBtn = new Button
+                {
+                    Background = new SolidColorBrush(Colors.Transparent),
+                    BorderThickness = new Thickness(0),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Padding = new Thickness(12, 10, 12, 10)
+                };
+
+                StackPanel sp = new StackPanel();
+                sp.Children.Add(new TextBlock { Text = n.Title, FontSize = 16, FontWeight = FontWeights.Light, Foreground = _palette.TextPrimaryBrush, TextWrapping = TextWrapping.Wrap });
+                sp.Children.Add(new TextBlock { Text = (n.SectionName ?? "Notes") + "  |  " + (n.ModifiedText ?? string.Empty) + "  |  " + (n.Source ?? "OneNote"), FontSize = 11, Foreground = _palette.TextSecondaryBrush, Margin = new Thickness(0, 3, 0, 0) });
+
+                tapBtn.Content = sp;
+                NoteItem captured = n;
+                tapBtn.Click += async delegate { await OpenNoteReaderAsync(captured); };
+
+                row.Child = tapBtn;
+                NotesListPanel.Children.Add(row);
+            }
+        }
+
+        private async Task OpenNoteReaderAsync(NoteItem note)
+        {
+            NoteReaderTitleText.Text = note.Title;
+            NoteReaderMetaText.Text = (note.SectionName ?? "Notes") + "  |  " + (note.ModifiedText ?? string.Empty) + "  |  " + (note.Source ?? "OneNote");
+            NoteReaderOverlay.Visibility = Visibility.Visible;
+
+            if (note.Source == "Local" || !string.IsNullOrWhiteSpace(note.ContentText))
+            {
+                NoteReaderBodyText.Text = string.IsNullOrWhiteSpace(note.ContentText) ? "(Empty note)" : note.ContentText;
+                return;
+            }
+
+            AccountConfig msAcc = FindAccount(note.AccountId);
+            if (msAcc == null) msAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
+            if (msAcc == null)
+            {
+                NoteReaderBodyText.Text = "Microsoft account not connected.";
+                return;
+            }
+
+            NoteReaderBodyText.Text = "Loading OneNote page...";
+            string content = await _msGraph.FetchOneNotePageContentAsync(msAcc, _storage.Data.Settings.MicrosoftClientId, note.Id);
+            note.ContentText = content;
+            NoteReaderBodyText.Text = content;
+            await _storage.SaveAsync();
+        }
+
+        private void NoteReaderBackBtn_Click(object sender, RoutedEventArgs e)
+        {
+            NoteReaderOverlay.Visibility = Visibility.Collapsed;
+        }
+
+        // ==================== SETTINGS & ACCOUNT WIZARD ====================
         private void PopulateSettingsUi()
         {
             WorkspaceSettings s = _storage.Data.Settings;
@@ -1122,6 +1605,8 @@ namespace MetroWorkspaceW10M
                     _storage.Data.Contacts.RemoveAll(c => c.AccountId == captured.Id);
                     _storage.Data.Events.RemoveAll(ev => ev.AccountId == captured.Id);
                     _storage.Data.Tasks.RemoveAll(tk => tk.AccountId == captured.Id);
+                    _storage.Data.DriveItems.RemoveAll(dr => dr.AccountId == captured.Id);
+                    _storage.Data.Notes.RemoveAll(nt => nt.AccountId == captured.Id);
                     await _storage.SaveAsync();
                     RebuildAccountFilters();
                     RenderAllHubs();
@@ -1214,7 +1699,7 @@ namespace MetroWorkspaceW10M
             CacheSizeText.Text = "LOCAL CACHE: " + kb.ToString("F1") + " KB";
         }
 
-        // ADD ACCOUNT WIZARD
+        // ==================== ADD ACCOUNT WIZARD ====================
         private void AddAccountBtn_Click(object sender, RoutedEventArgs e) { OpenAccountWizard(); }
 
         private void OpenAccountWizard()
@@ -1319,7 +1804,7 @@ namespace MetroWorkspaceW10M
 
         private async void StartMsDeviceCodeBtn_Click(object sender, RoutedEventArgs e)
         {
-            ShowStatus("Requesting Microsoft Device Code...", true);
+            ShowStatus("Requesting Microsoft Entra Device Code...", true);
             MsDeviceCodeResult res = await _msGraph.StartDeviceCodeAsync(_storage.Data.Settings.MicrosoftClientId);
             if (!res.Success)
             {
@@ -1339,7 +1824,7 @@ namespace MetroWorkspaceW10M
                 ShowStatus("Tap Step 1 to generate a Device Code first.", false);
                 return;
             }
-            ShowStatus("Verifying Outlook sign-in...", true);
+            ShowStatus("Verifying Microsoft sign-in...", true);
             MsTokenResult tok = await _msGraph.PollDeviceTokenAsync(_storage.Data.Settings.MicrosoftClientId, _pendingMsDeviceCode);
             if (!tok.Success)
             {
@@ -1348,11 +1833,11 @@ namespace MetroWorkspaceW10M
             }
 
             string email = await _msGraph.FetchUserEmailAsync(tok.AccessToken);
-            if (string.IsNullOrWhiteSpace(email)) email = "outlook.account@outlook.com";
+            if (string.IsNullOrWhiteSpace(email)) email = "microsoft.account@outlook.com";
 
             AccountConfig acc = new AccountConfig
             {
-                DisplayName = "Outlook",
+                DisplayName = "Microsoft",
                 Email = email,
                 Provider = "MicrosoftGraph",
                 Protocol = "OAuth",
@@ -1367,8 +1852,8 @@ namespace MetroWorkspaceW10M
             AccountOverlay.Visibility = Visibility.Collapsed;
             RebuildAccountFilters();
             RenderSettingsAccountsList();
-            MainPivot.SelectedIndex = 1;
-            Log("[AUTH] Outlook Graph connected: " + email);
+            MainPivot.SelectedIndex = 0;
+            Log("[AUTH] Microsoft Entra Graph connected: " + email);
             await SyncAllAsync(true);
         }
 

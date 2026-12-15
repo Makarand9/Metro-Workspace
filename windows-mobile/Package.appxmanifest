@@ -8,7 +8,7 @@
   <Identity
     Name="MetroWorkspaceW10M"
     Publisher="CN=MetroWorkspaceW10M"
-    Version="0.0.3.0" />
+    Version="0.0.4.0" />
 
   <mp:PhoneIdentity PhoneProductId="d6b14f22-910c-43f8-a82c-2e7b8c5e1290" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
@@ -34,7 +34,7 @@
         DisplayName="Metro Workspace"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png"
-        Description="Native Windows 10 Mobile Metro Email, People, Calendar &amp; Tasks Hub"
+        Description="Native Windows 10 Mobile Metro Mail, People, Calendar, Tasks, OneDrive &amp; OneNote Hub"
         BackgroundColor="transparent">
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square310x310Logo="Assets\Square310x310Logo.png">
           <uap:ShowNameOnTiles>

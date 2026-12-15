@@ -40,7 +40,7 @@
         <!-- CLASSIC WINDOWS PHONE TOP PROGRESS BAR -->
         <ProgressBar x:Name="BusyBar" Grid.Row="0" IsIndeterminate="True" Height="4" Visibility="Collapsed" Foreground="#FF00ABA9" Background="Transparent" />
 
-        <!-- AUTHENTIC METRO EYEBROW HEADER (LUMIA FFU FLASHER / METRO BUILDER STYLE) -->
+        <!-- AUTHENTIC METRO EYEBROW HEADER -->
         <Grid x:Name="EyebrowBar" Grid.Row="1" Margin="14,10,14,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -50,7 +50,7 @@
                 <Border x:Name="EyebrowAccentDot" Width="8" Height="8" Background="#FF00ABA9" Margin="0,0,8,0" VerticalAlignment="Center" />
                 <TextBlock x:Name="HeaderTitle" Text="METRO WORKSPACE" FontSize="12" FontWeight="Bold" Foreground="#FFFFFFFF" CharacterSpacing="140" VerticalAlignment="Center" />
             </StackPanel>
-            <TextBlock x:Name="HeaderTelemetry" Grid.Column="1" Text="W10M  v0.0.2" FontFamily="Consolas" FontSize="11" Foreground="#FF00ABA9" VerticalAlignment="Center" />
+            <TextBlock x:Name="HeaderTelemetry" Grid.Column="1" Text="W10M  v0.0.4" FontFamily="Consolas" FontSize="11" Foreground="#FF00ABA9" VerticalAlignment="Center" />
         </Grid>
 
         <!-- METRO LIVE STATUS / TOAST STRIP -->
@@ -70,54 +70,82 @@
             <PivotItem Header="hub">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="2,6,2,20">
-                        <!-- 2x2 LIVE METRO STAT TILES -->
+                        <!-- ROW 1: MAIL + PEOPLE -->
                         <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="8" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <Button x:Name="TileMailBtn" Grid.Column="0" Click="TileMailBtn_Click" Background="#FF00ABA9" BorderThickness="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="112" Padding="12,10">
+                            <Button x:Name="TileMailBtn" Grid.Column="0" Click="TileMailBtn_Click" Background="#FF00ABA9" BorderThickness="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="106" Padding="12,10">
                                 <Grid>
                                     <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE715;" FontSize="22" Foreground="#CCFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" />
                                     <StackPanel VerticalAlignment="Bottom">
-                                        <TextBlock x:Name="TileMailCount" Text="0" FontSize="36" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="38" />
+                                        <TextBlock x:Name="TileMailCount" Text="0" FontSize="34" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="36" />
                                         <TextBlock Text="UNREAD MAIL" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
                                     </StackPanel>
                                 </Grid>
                             </Button>
-                            <Button x:Name="TilePeopleBtn" Grid.Column="2" Click="TilePeopleBtn_Click" Background="#FF1BA1E2" BorderThickness="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="112" Padding="12,10">
+                            <Button x:Name="TilePeopleBtn" Grid.Column="2" Click="TilePeopleBtn_Click" Background="#FF1BA1E2" BorderThickness="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="106" Padding="12,10">
                                 <Grid>
                                     <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE77B;" FontSize="22" Foreground="#CCFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" />
                                     <StackPanel VerticalAlignment="Bottom">
-                                        <TextBlock x:Name="TilePeopleCount" Text="0" FontSize="36" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="38" />
+                                        <TextBlock x:Name="TilePeopleCount" Text="0" FontSize="34" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="36" />
                                         <TextBlock Text="PEOPLE" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
                                     </StackPanel>
                                 </Grid>
                             </Button>
                         </Grid>
 
+                        <!-- ROW 2: CALENDAR + TASKS -->
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="TileCalBtn" Grid.Column="0" Click="TileCalBtn_Click" Background="#FF60A917" BorderThickness="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="106" Padding="12,10">
+                                <Grid>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE787;" FontSize="22" Foreground="#CCFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                                    <StackPanel VerticalAlignment="Bottom">
+                                        <TextBlock x:Name="TileCalCount" Text="0" FontSize="34" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="36" />
+                                        <TextBlock Text="UPCOMING EVENTS" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
+                                    </StackPanel>
+                                </Grid>
+                            </Button>
+                            <Button x:Name="TileTasksBtn" Grid.Column="2" Click="TileTasksBtn_Click" Background="#FFD80073" BorderThickness="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="106" Padding="12,10">
+                                <Grid>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE762;" FontSize="22" Foreground="#CCFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                                    <StackPanel VerticalAlignment="Bottom">
+                                        <TextBlock x:Name="TileTasksCount" Text="0" FontSize="34" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="36" />
+                                        <TextBlock Text="OPEN TASKS" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
+                                    </StackPanel>
+                                </Grid>
+                            </Button>
+                        </Grid>
+
+                        <!-- ROW 3: ONEDRIVE FILES + ONENOTE NOTES -->
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="8" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <Button x:Name="TileCalBtn" Grid.Column="0" Click="TileCalBtn_Click" Background="#FF60A917" BorderThickness="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="112" Padding="12,10">
+                            <Button x:Name="TileFilesBtn" Grid.Column="0" Click="TileFilesBtn_Click" Background="#FF0078D7" BorderThickness="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="106" Padding="12,10">
                                 <Grid>
-                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE787;" FontSize="22" Foreground="#CCFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE753;" FontSize="22" Foreground="#CCFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" />
                                     <StackPanel VerticalAlignment="Bottom">
-                                        <TextBlock x:Name="TileCalCount" Text="0" FontSize="36" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="38" />
-                                        <TextBlock Text="UPCOMING EVENTS" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
+                                        <TextBlock x:Name="TileFilesCount" Text="0" FontSize="34" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="36" />
+                                        <TextBlock Text="ONEDRIVE FILES" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
                                     </StackPanel>
                                 </Grid>
                             </Button>
-                            <Button x:Name="TileTasksBtn" Grid.Column="2" Click="TileTasksBtn_Click" Background="#FFD80073" BorderThickness="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="112" Padding="12,10">
+                            <Button x:Name="TileNotesBtn" Grid.Column="2" Click="TileNotesBtn_Click" Background="#FF7719AA" BorderThickness="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="106" Padding="12,10">
                                 <Grid>
-                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE762;" FontSize="22" Foreground="#CCFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE70B;" FontSize="22" Foreground="#CCFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" />
                                     <StackPanel VerticalAlignment="Bottom">
-                                        <TextBlock x:Name="TileTasksCount" Text="0" FontSize="36" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="38" />
-                                        <TextBlock Text="OPEN TASKS" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
+                                        <TextBlock x:Name="TileNotesCount" Text="0" FontSize="34" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="36" />
+                                        <TextBlock Text="ONENOTE NOTES" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
                                     </StackPanel>
                                 </Grid>
                             </Button>
@@ -128,7 +156,7 @@
                             <StackPanel>
                                 <TextBlock Text="WORKSPACE STATUS" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" />
                                 <TextBlock x:Name="HubStatusHeadline" Text="No accounts linked yet" FontSize="20" FontWeight="Light" Foreground="#FFFFFFFF" Margin="0,4,0,2" TextWrapping="Wrap" />
-                                <TextBlock x:Name="HubStatusSub" Text="Swipe right for mail, people, calendar, tasks, or tap below to connect Google OAuth, Outlook, or IMAP." FontSize="12" Foreground="#FFA0A0A0" TextWrapping="Wrap" />
+                                <TextBlock x:Name="HubStatusSub" Text="Swipe right for mail, people, calendar, tasks, files, notes, or tap below to connect Google OAuth, Microsoft Entra ID, or IMAP." FontSize="12" Foreground="#FFA0A0A0" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 
@@ -244,7 +272,7 @@
                                     <TextBox x:Name="EventTimeBox" Grid.Column="1" PlaceholderText="HH:mm (24h)" Margin="4,0,0,0" />
                                 </Grid>
                                 <TextBox x:Name="EventLocationBox" PlaceholderText="Location (optional)" Margin="0,0,0,8" />
-                                <Button x:Name="SaveEventBtn" Content="SAVE TO GOOGLE CALENDAR" Click="SaveEventBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
+                                <Button x:Name="SaveEventBtn" Content="SAVE EVENT (GOOGLE / OUTLOOK)" Click="SaveEventBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -254,7 +282,7 @@
                 </Grid>
             </PivotItem>
 
-            <!-- PIVOT 4: TASKS -->
+            <!-- PIVOT 4: TASKS (GOOGLE TASKS + MICROSOFT TO DO) -->
             <PivotItem Header="tasks">
                 <Grid>
                     <Grid.RowDefinitions>
@@ -266,7 +294,7 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="NewTaskBox" Grid.Column="0" PlaceholderText="Add a new task..." FontSize="13" />
+                        <TextBox x:Name="NewTaskBox" Grid.Column="0" PlaceholderText="Add a new task (Google / To Do)..." FontSize="13" />
                         <Button x:Name="AddTaskBtn" Grid.Column="1" Content="+ ADD" Click="AddTaskBtn_Click" Style="{StaticResource MetroSolidBtn}" Margin="6,0,0,0" Padding="14,6" />
                     </Grid>
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
@@ -275,7 +303,79 @@
                 </Grid>
             </PivotItem>
 
-            <!-- PIVOT 5: SETTINGS & CONSOLE -->
+            <!-- PIVOT 5: FILES (ONEDRIVE FILE MANAGER & PHOTO BACKUP) -->
+            <PivotItem Header="files">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Grid.Row="0" Margin="0,4,0,10">
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="DriveUpBtn" Grid.Column="0" Content="UP" Click="DriveUpBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="10,4" Margin="0,0,8,0" Visibility="Collapsed" />
+                            <TextBlock x:Name="DrivePathText" Grid.Column="1" Text="ONEDRIVE / ROOT" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </Grid>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="DriveUploadBtn" Grid.Column="0" Content="UPLOAD FILE / PHOTO" Click="DriveUploadBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
+                            <Button x:Name="DriveNewFolderToggleBtn" Grid.Column="2" Content="+ NEW FOLDER" Click="DriveNewFolderToggleBtn_Click" Style="{StaticResource MetroOutlineBtn}" HorizontalAlignment="Stretch" />
+                        </Grid>
+                        <Border x:Name="NewFolderForm" Visibility="Collapsed" Background="#FF111111" BorderBrush="#FF0078D7" BorderThickness="2,0,0,0" Padding="10" Margin="0,8,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="NewFolderNameBox" Grid.Column="0" PlaceholderText="New OneDrive folder name..." FontSize="13" />
+                                <Button x:Name="CreateFolderBtn" Grid.Column="1" Content="CREATE" Click="CreateFolderBtn_Click" Style="{StaticResource MetroSolidBtn}" Margin="6,0,0,0" Padding="12,6" />
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="DriveListPanel" Margin="0,0,0,18" />
+                    </ScrollViewer>
+                </Grid>
+            </PivotItem>
+
+            <!-- PIVOT 6: NOTES (ONENOTE & METRO NOTES) -->
+            <PivotItem Header="notes">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Grid.Row="0" Margin="0,4,0,10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="ONENOTE &amp; LOCAL NOTES" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" VerticalAlignment="Center" />
+                            <Button x:Name="ToggleNewNoteBtn" Grid.Column="1" Content="+ NEW NOTE" Click="ToggleNewNoteBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="10,5" />
+                        </Grid>
+                        <Border x:Name="NewNoteForm" Visibility="Collapsed" Background="#FF111111" BorderBrush="#FF7719AA" BorderThickness="2,0,0,0" Padding="10" Margin="0,8,0,0">
+                            <StackPanel>
+                                <TextBox x:Name="NoteTitleBox" PlaceholderText="Note title" Margin="0,0,0,6" />
+                                <TextBox x:Name="NoteBodyBox" PlaceholderText="Write your note..." AcceptsReturn="True" TextWrapping="Wrap" Height="110" Margin="0,0,0,8" />
+                                <Button x:Name="SaveNoteBtn" Content="SAVE TO ONENOTE / LOCAL" Click="SaveNoteBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="NotesListPanel" Margin="0,0,0,18" />
+                    </ScrollViewer>
+                </Grid>
+            </PivotItem>
+
+            <!-- PIVOT 7: SETTINGS & CONSOLE -->
             <PivotItem Header="settings">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="0,4,0,24">
@@ -285,7 +385,7 @@
                         <Border Background="#FF111111" BorderBrush="#FF303030" BorderThickness="1" Padding="10" Margin="0,0,0,16">
                             <StackPanel>
                                 <StackPanel x:Name="SettingsAccountsList" Margin="0,0,0,8" />
-                                <Button x:Name="AddAccountBtn" Content="+ ADD ACCOUNT (GOOGLE / OUTLOOK / IMAP / POP3)" Click="AddAccountBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
+                                <Button x:Name="AddAccountBtn" Content="+ ADD ACCOUNT (GOOGLE / MICROSOFT / IMAP / POP3)" Click="AddAccountBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
                             </StackPanel>
                         </Border>
 
@@ -298,7 +398,7 @@
                                 <TextBox x:Name="GoogleClientIdBox" PlaceholderText="xxxxxxxx.apps.googleusercontent.com" Margin="0,0,0,8" FontSize="12" />
                                 <TextBlock Text="Google OAuth Client Secret" FontSize="12" Foreground="#FFDDDDDD" Margin="0,0,0,3" />
                                 <PasswordBox x:Name="GoogleClientSecretBox" PlaceholderText="GOCSPX-..." Margin="0,0,0,8" FontSize="12" />
-                                <TextBlock Text="Microsoft Azure Client ID (Optional)" FontSize="12" Foreground="#FFDDDDDD" Margin="0,0,0,3" />
+                                <TextBlock Text="Microsoft Entra / Azure Client ID" FontSize="12" Foreground="#FFDDDDDD" Margin="0,0,0,3" />
                                 <TextBox x:Name="MsClientIdBox" PlaceholderText="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" Margin="0,0,0,10" FontSize="12" />
                                 <Button x:Name="SaveOAuthBtn" Content="SAVE OAUTH CREDENTIALS" Click="SaveOAuthBtn_Click" Style="{StaticResource MetroOutlineBtn}" HorizontalAlignment="Stretch" />
                             </StackPanel>
@@ -374,7 +474,7 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- LUMIA FFU FLASHER STYLE CONSOLAS SYNC TERMINAL -->
+                        <!-- CONSOLAS SYNC TERMINAL -->
                         <TextBlock Text="METRO SYNC CONSOLE &amp; STORAGE" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" Margin="0,0,0,6" />
                         <Border Background="#FF080808" BorderBrush="#FF00ABA9" BorderThickness="2,0,0,0" Padding="10">
                             <StackPanel>
@@ -389,7 +489,7 @@
                                     <Button x:Name="CopyLogBtn" Grid.Column="2" Content="COPY CONSOLE" Click="CopyLogBtn_Click" Style="{StaticResource MetroOutlineBtn}" HorizontalAlignment="Stretch" />
                                 </Grid>
                                 <Border Background="#FF000000" BorderBrush="#FF262626" BorderThickness="1" Padding="8">
-                                    <TextBlock x:Name="DiagLogText" Text="[READY] Metro Workspace v0.0.2.0 initialized." FontFamily="Consolas" FontSize="11" Foreground="#FF00E676" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="DiagLogText" Text="[READY] Metro Workspace v0.0.4.0 initialized." FontFamily="Consolas" FontSize="11" Foreground="#FF00E676" TextWrapping="Wrap" />
                                 </Border>
                             </StackPanel>
                         </Border>
@@ -398,7 +498,7 @@
             </PivotItem>
         </Pivot>
 
-        <!-- AUTHENTIC WINDOWS PHONE BOTTOM APP BAR (CIRCULAR 2PX OUTLINED MDL2 BUTTONS) -->
+        <!-- AUTHENTIC WINDOWS PHONE BOTTOM APP BAR -->
         <Border x:Name="MetroAppBar" Grid.Row="4" Background="#FF111111" BorderBrush="#FF262626" BorderThickness="0,1,0,0" Padding="4,6">
             <Grid>
                 <Grid.ColumnDefinitions>
@@ -556,7 +656,7 @@
                     <TextBlock Text="ACCOUNT PROVIDER" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="80" Margin="0,0,0,4" />
                     <ComboBox x:Name="AccProviderCombo" HorizontalAlignment="Stretch" Margin="0,0,0,12" SelectionChanged="AccProviderCombo_SelectionChanged">
                         <ComboBoxItem Content="Google OAuth (Gmail + People + Cal + Tasks)" Tag="GoogleOAuth" />
-                        <ComboBoxItem Content="Outlook / Hotmail (Device Code OAuth)" Tag="MicrosoftGraph" />
+                        <ComboBoxItem Content="Microsoft Entra / Outlook (Mail + Cal + To Do + OneDrive + OneNote)" Tag="MicrosoftGraph" />
                         <ComboBoxItem Content="Gmail IMAP (App Password)" Tag="GmailImap" />
                         <ComboBoxItem Content="Yahoo Mail IMAP (App Password)" Tag="YahooImap" />
                         <ComboBoxItem Content="iCloud Mail IMAP (App Password)" Tag="ICloudImap" />
@@ -568,7 +668,7 @@
                     <Border x:Name="GoogleOAuthPanel" Visibility="Visible" Background="#FF111111" BorderBrush="#FF00ABA9" BorderThickness="3,0,0,0" Padding="12" Margin="0,0,0,12">
                         <StackPanel>
                             <TextBlock Text="GOOGLE WORKSPACE OAUTH 2.0" FontSize="12" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="80" Margin="0,0,0,6" />
-                            <TextBlock Text="1. Save your Google Client ID &amp; Secret in Settings first.&#x0a;2. Tap COPY SIGN-IN LINK and open it in Android Chrome.&#x0a;3. Approve permissions. Chrome redirects to http://127.0.0.1/?code=...&#x0a;4. Copy that full address bar URL, paste it below, and tap VERIFY." FontSize="12" Foreground="#FFDDDDDD" TextWrapping="Wrap" Margin="0,0,0,10" />
+                            <TextBlock Text="1. Save your Google Client ID &amp; Secret in Settings first.&#x0a;2. Tap COPY LINK and open it in Android Chrome.&#x0a;3. Approve permissions. Chrome redirects to http://127.0.0.1/?code=...&#x0a;4. Copy that full address bar URL, paste it below, and tap VERIFY." FontSize="12" Foreground="#FFDDDDDD" TextWrapping="Wrap" Margin="0,0,0,10" />
                             <Grid Margin="0,0,0,8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -586,11 +686,11 @@
                     <!-- MICROSOFT DEVICE CODE PANEL -->
                     <Border x:Name="MsOAuthPanel" Visibility="Collapsed" Background="#FF111111" BorderBrush="#FF0078D7" BorderThickness="3,0,0,0" Padding="12" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="OUTLOOK / HOTMAIL DEVICE CODE" FontSize="12" FontWeight="Bold" Foreground="#FF0078D7" CharacterSpacing="80" Margin="0,0,0,6" />
-                            <TextBlock Text="Bypasses W10M's broken ActiveSync cutoff using Microsoft Graph REST API. Enter your Azure Client ID in Settings first." FontSize="12" Foreground="#FFDDDDDD" TextWrapping="Wrap" Margin="0,0,0,8" />
+                            <TextBlock Text="MICROSOFT ENTRA ID / GRAPH DEVICE CODE" FontSize="12" FontWeight="Bold" Foreground="#FF0078D7" CharacterSpacing="80" Margin="0,0,0,6" />
+                            <TextBlock Text="Connects Personal (Outlook/Hotmail) or Work/School Microsoft 365 accounts for Mail, People, Calendar, To Do, OneDrive, and OneNote. Enter your Entra Client ID in Settings first." FontSize="12" Foreground="#FFDDDDDD" TextWrapping="Wrap" Margin="0,0,0,8" />
                             <Button x:Name="StartMsDeviceCodeBtn" Content="1. GENERATE DEVICE CODE" Click="StartMsDeviceCodeBtn_Click" Style="{StaticResource MetroOutlineBtn}" HorizontalAlignment="Stretch" Margin="0,0,0,8" />
                             <TextBlock x:Name="MsDeviceCodeDisplay" Text="" FontFamily="Consolas" FontSize="15" FontWeight="Bold" Foreground="#FF00ABA9" TextWrapping="Wrap" Margin="0,0,0,8" IsTextSelectionEnabled="True" />
-                            <Button x:Name="FinishMsDeviceBtn" Content="2. FINISH OUTLOOK SIGN-IN" Click="FinishMsDeviceBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
+                            <Button x:Name="FinishMsDeviceBtn" Content="2. FINISH MICROSOFT SIGN-IN" Click="FinishMsDeviceBtn_Click" Style="{StaticResource MetroSolidBtn}" HorizontalAlignment="Stretch" />
                         </StackPanel>
                     </Border>
 
@@ -640,6 +740,34 @@
                         </StackPanel>
                     </Border>
                 </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- OVERLAY 4: ONENOTE / NOTE READER -->
+        <Grid x:Name="NoteReaderOverlay" Grid.RowSpan="5" Visibility="Collapsed" Background="#FF000000">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Border Grid.Row="0" Background="#FF111111" BorderBrush="#FF7719AA" BorderThickness="0,0,0,2" Padding="10,8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="NoteReaderBackBtn" Grid.Column="0" Content="BACK" Click="NoteReaderBackBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="10,5" />
+                    <TextBlock Grid.Column="1" Text="note reader" FontSize="22" FontWeight="Light" Foreground="#FFFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
+            </Border>
+            <Border Grid.Row="1" Background="#FF0B0B0B" BorderBrush="#FF262626" BorderThickness="0,0,0,1" Padding="14,10">
+                <StackPanel>
+                    <TextBlock x:Name="NoteReaderTitleText" FontSize="20" FontWeight="Light" Foreground="#FFFFFFFF" TextWrapping="Wrap" />
+                    <TextBlock x:Name="NoteReaderMetaText" FontSize="11" Foreground="#FFA0A0A0" Margin="0,3,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                <TextBlock x:Name="NoteReaderBodyText" Margin="14,12,14,24" FontSize="14" Foreground="#FFECECEC" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
             </ScrollViewer>
         </Grid>
     </Grid>
