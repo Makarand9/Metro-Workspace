@@ -56,7 +56,13 @@ namespace MetroWorkspaceW10M.Services
         {
             if (string.IsNullOrWhiteSpace(rawInput)) return string.Empty;
             string s = rawInput.Trim();
-            int idx = s.IndexOf("code=", StringComparison.OrdinalIgnoreCase);
+            if (s.IndexOf("accounts.google.com/o/oauth2", StringComparison.OrdinalIgnoreCase) >= 0 && s.IndexOf("code=", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                return string.Empty;
+            }
+            int idx = s.IndexOf("?code=", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0) idx += 1;
+            else idx = s.IndexOf("&code=", StringComparison.OrdinalIgnoreCase) >= 0 ? s.IndexOf("&code=", StringComparison.OrdinalIgnoreCase) + 1 : s.IndexOf("code=", StringComparison.OrdinalIgnoreCase);
             if (idx >= 0)
             {
                 string sub = s.Substring(idx + 5);
@@ -64,6 +70,8 @@ namespace MetroWorkspaceW10M.Services
                 if (amp >= 0) sub = sub.Substring(0, amp);
                 int hash = sub.IndexOf('#');
                 if (hash >= 0) sub = sub.Substring(0, hash);
+                int ws = sub.IndexOfAny(new[] { ' ', '\r', '\n', '\t' });
+                if (ws >= 0) sub = sub.Substring(0, ws);
                 return Uri.UnescapeDataString(sub.Trim());
             }
             return s;

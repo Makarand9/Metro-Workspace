@@ -740,6 +740,10 @@
             </Border>
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                 <StackPanel Margin="14,12,14,24">
+                    <ProgressBar x:Name="AccountBusyBar" IsIndeterminate="True" Visibility="Collapsed" Foreground="#FF00ABA9" Background="Transparent" Height="4" Margin="0,0,0,8" />
+                    <Border x:Name="AccountStatusBanner" Visibility="Collapsed" Background="#FF161616" BorderBrush="#FF00ABA9" BorderThickness="3,0,0,0" Padding="10,8" Margin="0,0,0,10">
+                        <TextBlock x:Name="AccountStatusText" FontSize="12" Foreground="#FFFFFFFF" TextWrapping="Wrap" />
+                    </Border>
                     <TextBlock Text="ACCOUNT PROVIDER" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="80" Margin="0,0,0,4" />
                     <ComboBox x:Name="AccProviderCombo" HorizontalAlignment="Stretch" Margin="0,0,0,12" SelectionChanged="AccProviderCombo_SelectionChanged">
                         <ComboBoxItem Content="Google OAuth (Gmail + People + Cal + Tasks)" Tag="GoogleOAuth" />

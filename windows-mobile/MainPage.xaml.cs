@@ -159,6 +159,28 @@ namespace MetroWorkspaceW10M
                 StatusBannerText.Text = text;
                 StatusBanner.Visibility = Visibility.Visible;
             }
+
+            if (AccountBusyBar != null && AccountStatusBanner != null && AccountStatusText != null)
+            {
+                if (AccountOverlay != null && AccountOverlay.Visibility == Visibility.Visible)
+                {
+                    AccountBusyBar.Visibility = isBusy ? Visibility.Visible : Visibility.Collapsed;
+                    if (string.IsNullOrWhiteSpace(text))
+                    {
+                        AccountStatusBanner.Visibility = Visibility.Collapsed;
+                    }
+                    else
+                    {
+                        AccountStatusText.Text = text;
+                        AccountStatusBanner.Visibility = Visibility.Visible;
+                    }
+                }
+                else
+                {
+                    AccountBusyBar.Visibility = Visibility.Collapsed;
+                    AccountStatusBanner.Visibility = Visibility.Collapsed;
+                }
+            }
         }
 
         private void AttachSwipeGesture(FrameworkElement row, Action onSwipeRight, Action onSwipeLeft)
@@ -3058,7 +3080,13 @@ namespace MetroWorkspaceW10M
             AccNameBox.Text = string.Empty;
             AccUserBox.Text = string.Empty;
             AccPassBox.Password = string.Empty;
+            if (AccountBusyBar != null) AccountBusyBar.Visibility = Visibility.Collapsed;
+            if (AccountStatusBanner != null) AccountStatusBanner.Visibility = Visibility.Collapsed;
             AccountOverlay.Visibility = Visibility.Visible;
+            if (string.IsNullOrWhiteSpace(_storage.Data.Settings.GoogleClientId) || string.IsNullOrWhiteSpace(_storage.Data.Settings.GoogleClientSecret))
+            {
+                ShowStatus("Save your Google Client ID and Client Secret in Settings -> OAuth Credentials first.", false);
+            }
         }
 
         private void AccCancelBtn_Click(object sender, RoutedEventArgs e) { AccountOverlay.Visibility = Visibility.Collapsed; }
@@ -3114,49 +3142,82 @@ namespace MetroWorkspaceW10M
 
         private async void VerifyGoogleCodeBtn_Click(object sender, RoutedEventArgs e)
         {
-            ShowStatus("Exchanging Google OAuth authorization code...", true);
-            GoogleTokenResult tok = await _google.ExchangeAuthCodeAsync(_storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, GoogleAuthCodeBox.Text);
-            if (!tok.Success)
+            string rawInput = (GoogleAuthCodeBox.Text ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(rawInput))
             {
-                Log("[ERR] Google OAuth failed: " + tok.ErrorMessage);
-                ShowStatus(tok.ErrorMessage, false);
+                ShowStatus("Paste the redirected http://127.0.0.1/?code=... URL or authorization code first.", false);
+                return;
+            }
+            if (rawInput.IndexOf("accounts.google.com/o/oauth2", StringComparison.OrdinalIgnoreCase) >= 0 && rawInput.IndexOf("code=", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                ShowStatus("That is the sign-in link, not the redirected URL. Open it in Chrome, approve access, then copy the http://127.0.0.1/?code=... address bar link.", false);
+                return;
+            }
+            if (!IsInternetAvailable())
+            {
+                ShowStatus("No internet connection. Connect to Wi-Fi or cellular data and try again.", false);
                 return;
             }
 
-            string email = await _google.FetchUserEmailAsync(tok.AccessToken);
-            if (string.IsNullOrWhiteSpace(email)) email = "google.account@gmail.com";
+            VerifyGoogleCodeBtn.IsEnabled = false;
+            try
+            {
+                ShowStatus("Exchanging Google OAuth authorization code...", true);
+                GoogleTokenResult tok = await _google.ExchangeAuthCodeAsync(_storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, rawInput);
+                if (!tok.Success)
+                {
+                    Log("[ERR] Google OAuth failed: " + tok.ErrorMessage);
+                    ShowStatus(tok.ErrorMessage, false);
+                    return;
+                }
 
-            AccountConfig acc = new AccountConfig
-            {
-                DisplayName = "Google",
-                Email = email,
-                Provider = "GoogleOAuth",
-                Protocol = "OAuth",
-                ColorHex = "#00ABA9",
-                AccessToken = tok.AccessToken,
-                RefreshToken = tok.RefreshToken,
-                TokenExpiryUtcTicks = DateTime.UtcNow.AddSeconds(tok.ExpiresInSeconds).Ticks
-            };
+                ShowStatus("Connected! Fetching Google profile...", true);
+                string email = await _google.FetchUserEmailAsync(tok.AccessToken);
+                if (string.IsNullOrWhiteSpace(email)) email = "google.account@gmail.com";
 
-            AccountConfig existingG = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth" && string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
-            if (existingG != null)
-            {
-                existingG.AccessToken = tok.AccessToken;
-                if (!string.IsNullOrEmpty(tok.RefreshToken)) existingG.RefreshToken = tok.RefreshToken;
-                existingG.TokenExpiryUtcTicks = DateTime.UtcNow.AddSeconds(tok.ExpiresInSeconds).Ticks;
-                existingG.Enabled = true;
+                AccountConfig acc = new AccountConfig
+                {
+                    DisplayName = "Google",
+                    Email = email,
+                    Provider = "GoogleOAuth",
+                    Protocol = "OAuth",
+                    ColorHex = "#00ABA9",
+                    AccessToken = tok.AccessToken,
+                    RefreshToken = tok.RefreshToken,
+                    TokenExpiryUtcTicks = DateTime.UtcNow.AddSeconds(tok.ExpiresInSeconds).Ticks
+                };
+
+                AccountConfig existingG = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth" && string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
+                if (existingG != null)
+                {
+                    existingG.AccessToken = tok.AccessToken;
+                    if (!string.IsNullOrEmpty(tok.RefreshToken)) existingG.RefreshToken = tok.RefreshToken;
+                    existingG.TokenExpiryUtcTicks = DateTime.UtcNow.AddSeconds(tok.ExpiresInSeconds).Ticks;
+                    existingG.Enabled = true;
+                }
+                else
+                {
+                    _storage.Data.Accounts.Add(acc);
+                }
+                await _storage.SaveAccountsOnlyAsync();
+                AccountOverlay.Visibility = Visibility.Collapsed;
+                if (AccountBusyBar != null) AccountBusyBar.Visibility = Visibility.Collapsed;
+                if (AccountStatusBanner != null) AccountStatusBanner.Visibility = Visibility.Collapsed;
+                RebuildAccountFilters();
+                RenderSettingsAccountsList();
+                MainPivot.SelectedIndex = 1;
+                Log("[AUTH] Google OAuth connected: " + email);
+                await SyncAllAsync(true);
             }
-            else
+            catch (Exception ex)
             {
-                _storage.Data.Accounts.Add(acc);
+                Log("[ERR] Google OAuth exception: " + ex.Message);
+                ShowStatus("Google sign-in error: " + ex.Message, false);
             }
-            await _storage.SaveAccountsOnlyAsync();
-            AccountOverlay.Visibility = Visibility.Collapsed;
-            RebuildAccountFilters();
-            RenderSettingsAccountsList();
-            MainPivot.SelectedIndex = 1;
-            Log("[AUTH] Google OAuth connected: " + email);
-            await SyncAllAsync(true);
+            finally
+            {
+                VerifyGoogleCodeBtn.IsEnabled = true;
+            }
         }
 
         private async void StartMsDeviceCodeBtn_Click(object sender, RoutedEventArgs e)
