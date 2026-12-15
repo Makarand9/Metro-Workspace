@@ -40,7 +40,7 @@ namespace MetroWorkspaceW10M.Services
         {
             HttpClient c = new HttpClient();
             c.Timeout = TimeSpan.FromSeconds(45);
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.4");
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.5");
             return c;
         }
 
@@ -191,84 +191,98 @@ namespace MetroWorkspaceW10M.Services
             List<MailMessageItem> list = new List<MailMessageItem>();
             if (!await EnsureValidTokenAsync(acc, clientId)) return list;
 
-            int cap = Math.Max(5, Math.Min(60, maxResults));
+            bool unlimited = (maxResults <= 0);
+            int targetCount = unlimited ? int.MaxValue : Math.Max(1, maxResults);
+            int pageSize = unlimited ? 100 : Math.Min(100, targetCount);
+
             string graphFolder = MapFolderToGraph(folder);
-            string url = string.IsNullOrEmpty(graphFolder)
-                ? "https://graph.microsoft.com/v1.0/me/messages?$top=" + cap + "&$orderby=receivedDateTime desc"
-                : "https://graph.microsoft.com/v1.0/me/mailFolders/" + graphFolder + "/messages?$top=" + cap + "&$orderby=receivedDateTime desc";
+            string nextUrl = string.IsNullOrEmpty(graphFolder)
+                ? "https://graph.microsoft.com/v1.0/me/messages?$top=" + pageSize + "&$orderby=receivedDateTime desc"
+                : "https://graph.microsoft.com/v1.0/me/mailFolders/" + graphFolder + "/messages?$top=" + pageSize + "&$orderby=receivedDateTime desc";
 
             if (!string.IsNullOrWhiteSpace(searchQuery))
             {
-                url = "https://graph.microsoft.com/v1.0/me/messages?$top=" + cap + "&$search=\"" + Uri.EscapeDataString(searchQuery.Trim()) + "\"";
+                nextUrl = "https://graph.microsoft.com/v1.0/me/messages?$top=" + pageSize + "&$search=\"" + Uri.EscapeDataString(searchQuery.Trim()) + "\"";
             }
 
-            string json = await GetJsonAsync(url, acc.AccessToken);
-            if (string.IsNullOrEmpty(json)) return list;
-
-            JsonObject root = JsonObject.Parse(json);
-            if (!root.ContainsKey("value") || root["value"].ValueType != JsonValueType.Array) return list;
-
-            JsonArray arr = root["value"].GetArray();
-            for (int i = 0; i < arr.Count; i++)
+            int currentYear = DateTime.Now.Year;
+            while (!string.IsNullOrEmpty(nextUrl) && list.Count < targetCount)
             {
-                JsonObject m = arr[i].GetObject();
-                MailMessageItem item = new MailMessageItem
-                {
-                    Uid = GetStr(m, "id", string.Empty),
-                    AccountId = acc.Id,
-                    AccountEmail = acc.Email,
-                    AccountColor = acc.ColorHex,
-                    Folder = string.IsNullOrEmpty(folder) ? "INBOX" : folder,
-                    Subject = GetStr(m, "subject", "(No subject)"),
-                    Snippet = GetStr(m, "bodyPreview", string.Empty),
-                    IsRead = GetBool(m, "isRead", false),
-                    HasAttachments = GetBool(m, "hasAttachments", false)
-                };
+                if (!await EnsureValidTokenAsync(acc, clientId)) break;
 
-                if (m.ContainsKey("flag") && m["flag"].ValueType == JsonValueType.Object)
-                {
-                    string fs = GetStr(m["flag"].GetObject(), "flagStatus", string.Empty);
-                    item.IsStarred = string.Equals(fs, "flagged", StringComparison.OrdinalIgnoreCase);
-                }
+                string json = await GetJsonAsync(nextUrl, acc.AccessToken);
+                if (string.IsNullOrEmpty(json)) break;
 
-                if (m.ContainsKey("from") && m["from"].ValueType == JsonValueType.Object)
+                JsonObject root = JsonObject.Parse(json);
+                if (root.ContainsKey("value") && root["value"].ValueType == JsonValueType.Array)
                 {
-                    JsonObject fr = m["from"].GetObject();
-                    if (fr.ContainsKey("emailAddress") && fr["emailAddress"].ValueType == JsonValueType.Object)
+                    JsonArray arr = root["value"].GetArray();
+                    for (int i = 0; i < arr.Count && list.Count < targetCount; i++)
                     {
-                        JsonObject ea = fr["emailAddress"].GetObject();
-                        string n = GetStr(ea, "name", string.Empty);
-                        string a = GetStr(ea, "address", string.Empty);
-                        item.From = string.IsNullOrWhiteSpace(n) ? a : (n + " <" + a + ">");
+                        JsonObject m = arr[i].GetObject();
+                        MailMessageItem item = new MailMessageItem
+                        {
+                            Uid = GetStr(m, "id", string.Empty),
+                            AccountId = acc.Id,
+                            AccountEmail = acc.Email,
+                            AccountColor = acc.ColorHex,
+                            Folder = string.IsNullOrEmpty(folder) ? "INBOX" : folder,
+                            Subject = GetStr(m, "subject", "(No subject)"),
+                            Snippet = GetStr(m, "bodyPreview", string.Empty),
+                            IsRead = GetBool(m, "isRead", false),
+                            HasAttachments = GetBool(m, "hasAttachments", false)
+                        };
+
+                        if (m.ContainsKey("flag") && m["flag"].ValueType == JsonValueType.Object)
+                        {
+                            string fs = GetStr(m["flag"].GetObject(), "flagStatus", string.Empty);
+                            item.IsStarred = string.Equals(fs, "flagged", StringComparison.OrdinalIgnoreCase);
+                        }
+
+                        if (m.ContainsKey("from") && m["from"].ValueType == JsonValueType.Object)
+                        {
+                            JsonObject fr = m["from"].GetObject();
+                            if (fr.ContainsKey("emailAddress") && fr["emailAddress"].ValueType == JsonValueType.Object)
+                            {
+                                JsonObject ea = fr["emailAddress"].GetObject();
+                                string n = GetStr(ea, "name", string.Empty);
+                                string a = GetStr(ea, "address", string.Empty);
+                                item.From = string.IsNullOrWhiteSpace(n) ? a : (n + " <" + a + ">");
+                            }
+                        }
+
+                        string recv = GetStr(m, "receivedDateTime", string.Empty);
+                        DateTimeOffset dto;
+                        if (DateTimeOffset.TryParse(recv, out dto))
+                        {
+                            item.DateUtcTicks = dto.UtcTicks;
+                            DateTimeOffset loc = dto.ToLocalTime();
+                            if (loc.Date == DateTime.Now.Date) item.DateText = loc.ToString("h:mm tt");
+                            else if (loc.Year == currentYear) item.DateText = loc.ToString("MMM d");
+                            else item.DateText = loc.ToString("dd/MM/yy");
+                        }
+
+                        if (m.ContainsKey("body") && m["body"].ValueType == JsonValueType.Object)
+                        {
+                            JsonObject b = m["body"].GetObject();
+                            string ctype = GetStr(b, "contentType", "text");
+                            string content = GetStr(b, "content", string.Empty);
+                            if (string.Equals(ctype, "html", StringComparison.OrdinalIgnoreCase))
+                            {
+                                item.BodyHtml = content;
+                                item.BodyText = StripHtml(content);
+                            }
+                            else
+                            {
+                                item.BodyText = content;
+                            }
+                        }
+
+                        list.Add(item);
                     }
                 }
 
-                string recv = GetStr(m, "receivedDateTime", string.Empty);
-                DateTimeOffset dto;
-                if (DateTimeOffset.TryParse(recv, out dto))
-                {
-                    item.DateUtcTicks = dto.UtcTicks;
-                    DateTimeOffset loc = dto.ToLocalTime();
-                    item.DateText = (loc.Date == DateTime.Now.Date) ? loc.ToString("h:mm tt") : loc.ToString("MMM d");
-                }
-
-                if (m.ContainsKey("body") && m["body"].ValueType == JsonValueType.Object)
-                {
-                    JsonObject b = m["body"].GetObject();
-                    string ctype = GetStr(b, "contentType", "text");
-                    string content = GetStr(b, "content", string.Empty);
-                    if (string.Equals(ctype, "html", StringComparison.OrdinalIgnoreCase))
-                    {
-                        item.BodyHtml = content;
-                        item.BodyText = StripHtml(content);
-                    }
-                    else
-                    {
-                        item.BodyText = content;
-                    }
-                }
-
-                list.Add(item);
+                nextUrl = GetStr(root, "@odata.nextLink", string.Empty);
             }
             return list;
         }
@@ -346,35 +360,44 @@ namespace MetroWorkspaceW10M.Services
             List<ContactItem> list = new List<ContactItem>();
             if (!await EnsureValidTokenAsync(acc, clientId)) return list;
 
-            string json = await GetJsonAsync("https://graph.microsoft.com/v1.0/me/contacts?$top=200", acc.AccessToken);
-            if (string.IsNullOrEmpty(json)) return list;
-
-            JsonObject root = JsonObject.Parse(json);
-            if (!root.ContainsKey("value") || root["value"].ValueType != JsonValueType.Array) return list;
-
-            JsonArray arr = root["value"].GetArray();
-            for (int i = 0; i < arr.Count; i++)
+            string nextUrl = "https://graph.microsoft.com/v1.0/me/contacts?$top=500";
+            while (!string.IsNullOrEmpty(nextUrl))
             {
-                JsonObject c = arr[i].GetObject();
-                ContactItem item = new ContactItem
+                if (!await EnsureValidTokenAsync(acc, clientId)) break;
+
+                string json = await GetJsonAsync(nextUrl, acc.AccessToken);
+                if (string.IsNullOrEmpty(json)) break;
+
+                JsonObject root = JsonObject.Parse(json);
+                if (root.ContainsKey("value") && root["value"].ValueType == JsonValueType.Array)
                 {
-                    Id = GetStr(c, "id", Guid.NewGuid().ToString("N")),
-                    AccountId = acc.Id,
-                    DisplayName = GetStr(c, "displayName", string.Empty),
-                    Phone = GetStr(c, "mobilePhone", string.Empty),
-                    Organization = GetStr(c, "companyName", string.Empty),
-                    Source = "Outlook (" + acc.Email + ")"
-                };
-                if (c.ContainsKey("emailAddresses") && c["emailAddresses"].ValueType == JsonValueType.Array)
-                {
-                    JsonArray emails = c["emailAddresses"].GetArray();
-                    if (emails.Count > 0) item.Email = GetStr(emails[0].GetObject(), "address", string.Empty);
+                    JsonArray arr = root["value"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject c = arr[i].GetObject();
+                        ContactItem item = new ContactItem
+                        {
+                            Id = GetStr(c, "id", Guid.NewGuid().ToString("N")),
+                            AccountId = acc.Id,
+                            DisplayName = GetStr(c, "displayName", string.Empty),
+                            Phone = GetStr(c, "mobilePhone", string.Empty),
+                            Organization = GetStr(c, "companyName", string.Empty),
+                            Source = "Outlook (" + acc.Email + ")"
+                        };
+                        if (c.ContainsKey("emailAddresses") && c["emailAddresses"].ValueType == JsonValueType.Array)
+                        {
+                            JsonArray emails = c["emailAddresses"].GetArray();
+                            if (emails.Count > 0) item.Email = GetStr(emails[0].GetObject(), "address", string.Empty);
+                        }
+                        if (!string.IsNullOrWhiteSpace(item.DisplayName) || !string.IsNullOrWhiteSpace(item.Email))
+                        {
+                            if (string.IsNullOrWhiteSpace(item.DisplayName)) item.DisplayName = item.Email;
+                            list.Add(item);
+                        }
+                    }
                 }
-                if (!string.IsNullOrWhiteSpace(item.DisplayName) || !string.IsNullOrWhiteSpace(item.Email))
-                {
-                    if (string.IsNullOrWhiteSpace(item.DisplayName)) item.DisplayName = item.Email;
-                    list.Add(item);
-                }
+
+                nextUrl = GetStr(root, "@odata.nextLink", string.Empty);
             }
             return list;
         }
@@ -384,46 +407,69 @@ namespace MetroWorkspaceW10M.Services
             List<CalendarEventItem> list = new List<CalendarEventItem>();
             if (!await EnsureValidTokenAsync(acc, clientId)) return list;
 
-            string startIso = DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
-            string endIso = DateTime.UtcNow.AddDays(Math.Max(7, daysAhead)).ToString("yyyy-MM-ddTHH:mm:ssZ");
-            string url = "https://graph.microsoft.com/v1.0/me/calendarView?startDateTime=" + Uri.EscapeDataString(startIso)
-                + "&endDateTime=" + Uri.EscapeDataString(endIso) + "&$top=100&$orderby=start/dateTime";
+            string startIso = (daysAhead <= 0)
+                ? DateTime.UtcNow.AddYears(-15).ToString("yyyy-MM-ddTHH:mm:ssZ")
+                : DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            string endIso = (daysAhead <= 0)
+                ? DateTime.UtcNow.AddYears(10).ToString("yyyy-MM-ddTHH:mm:ssZ")
+                : DateTime.UtcNow.AddDays(daysAhead).ToString("yyyy-MM-ddTHH:mm:ssZ");
 
-            string json = await GetJsonAsync(url, acc.AccessToken);
-            if (string.IsNullOrEmpty(json)) return list;
+            string nextUrl = "https://graph.microsoft.com/v1.0/me/calendarView?startDateTime=" + Uri.EscapeDataString(startIso)
+                + "&endDateTime=" + Uri.EscapeDataString(endIso) + "&$top=250&$orderby=start/dateTime";
 
-            JsonObject root = JsonObject.Parse(json);
-            if (!root.ContainsKey("value") || root["value"].ValueType != JsonValueType.Array) return list;
-
-            JsonArray arr = root["value"].GetArray();
-            for (int i = 0; i < arr.Count; i++)
+            int currentYear = DateTime.Now.Year;
+            while (!string.IsNullOrEmpty(nextUrl))
             {
-                JsonObject ev = arr[i].GetObject();
-                CalendarEventItem item = new CalendarEventItem
+                if (!await EnsureValidTokenAsync(acc, clientId)) break;
+
+                string json = await GetJsonAsync(nextUrl, acc.AccessToken);
+                if (string.IsNullOrEmpty(json)) break;
+
+                JsonObject root = JsonObject.Parse(json);
+                if (root.ContainsKey("value") && root["value"].ValueType == JsonValueType.Array)
                 {
-                    Id = GetStr(ev, "id", Guid.NewGuid().ToString("N")),
-                    AccountId = acc.Id,
-                    Title = GetStr(ev, "subject", "(Untitled Event)"),
-                    IsAllDay = GetBool(ev, "isAllDay", false),
-                    Source = "Outlook",
-                    ColorHex = acc.ColorHex
-                };
-                if (ev.ContainsKey("location") && ev["location"].ValueType == JsonValueType.Object)
-                {
-                    item.Location = GetStr(ev["location"].GetObject(), "displayName", string.Empty);
-                }
-                if (ev.ContainsKey("start") && ev["start"].ValueType == JsonValueType.Object)
-                {
-                    string dt = GetStr(ev["start"].GetObject(), "dateTime", string.Empty);
-                    DateTime d;
-                    if (DateTime.TryParse(dt, out d))
+                    JsonArray arr = root["value"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
                     {
-                        DateTime local = DateTime.SpecifyKind(d, DateTimeKind.Utc).ToLocalTime();
-                        item.StartUtcTicks = DateTime.SpecifyKind(d, DateTimeKind.Utc).Ticks;
-                        item.StartText = item.IsAllDay ? (local.ToString("ddd, MMM d") + " (All Day)") : local.ToString("ddd, MMM d  h:mm tt");
+                        JsonObject ev = arr[i].GetObject();
+                        CalendarEventItem item = new CalendarEventItem
+                        {
+                            Id = GetStr(ev, "id", Guid.NewGuid().ToString("N")),
+                            AccountId = acc.Id,
+                            Title = GetStr(ev, "subject", "(Untitled Event)"),
+                            IsAllDay = GetBool(ev, "isAllDay", false),
+                            Source = "Outlook",
+                            ColorHex = acc.ColorHex
+                        };
+                        if (ev.ContainsKey("location") && ev["location"].ValueType == JsonValueType.Object)
+                        {
+                            item.Location = GetStr(ev["location"].GetObject(), "displayName", string.Empty);
+                        }
+                        if (ev.ContainsKey("start") && ev["start"].ValueType == JsonValueType.Object)
+                        {
+                            string dt = GetStr(ev["start"].GetObject(), "dateTime", string.Empty);
+                            DateTime d;
+                            if (DateTime.TryParse(dt, out d))
+                            {
+                                DateTime local = DateTime.SpecifyKind(d, DateTimeKind.Utc).ToLocalTime();
+                                item.StartUtcTicks = DateTime.SpecifyKind(d, DateTimeKind.Utc).Ticks;
+                                if (item.IsAllDay)
+                                {
+                                    item.StartText = ((local.Year == currentYear) ? local.ToString("ddd, MMM d") : local.ToString("ddd, MMM d, yyyy")) + " (All Day)";
+                                }
+                                else
+                                {
+                                    item.StartText = (local.Year == currentYear)
+                                        ? local.ToString("ddd, MMM d  h:mm tt")
+                                        : local.ToString("ddd, MMM d, yyyy  h:mm tt");
+                                }
+                            }
+                        }
+                        list.Add(item);
                     }
                 }
-                list.Add(item);
+
+                nextUrl = GetStr(root, "@odata.nextLink", string.Empty);
             }
             return list;
         }
@@ -477,7 +523,7 @@ namespace MetroWorkspaceW10M.Services
         // ==================== MICROSOFT TO DO (Tasks.ReadWrite) ====================
         private async Task<string> GetDefaultTodoListIdAsync(AccountConfig acc)
         {
-            string json = await GetJsonAsync("https://graph.microsoft.com/v1.0/me/todo/lists?$top=20", acc.AccessToken);
+            string json = await GetJsonAsync("https://graph.microsoft.com/v1.0/me/todo/lists?$top=50", acc.AccessToken);
             if (string.IsNullOrEmpty(json)) return string.Empty;
 
             JsonObject root = JsonObject.Parse(json);
@@ -504,38 +550,69 @@ namespace MetroWorkspaceW10M.Services
             List<TaskItem> list = new List<TaskItem>();
             if (!await EnsureValidTokenAsync(acc, clientId)) return list;
 
-            string listId = await GetDefaultTodoListIdAsync(acc);
-            if (string.IsNullOrEmpty(listId)) return list;
-
-            string url = "https://graph.microsoft.com/v1.0/me/todo/lists/" + Uri.EscapeDataString(listId) + "/tasks?$top=100";
-            string json = await GetJsonAsync(url, acc.AccessToken);
-            if (string.IsNullOrEmpty(json)) return list;
-
-            JsonObject root = JsonObject.Parse(json);
-            if (!root.ContainsKey("value") || root["value"].ValueType != JsonValueType.Array) return list;
-
-            JsonArray arr = root["value"].GetArray();
-            for (int i = 0; i < arr.Count; i++)
+            List<string> listIds = new List<string>();
+            string listsNextUrl = "https://graph.microsoft.com/v1.0/me/todo/lists?$top=100";
+            while (!string.IsNullOrEmpty(listsNextUrl))
             {
-                JsonObject tk = arr[i].GetObject();
-                string status = GetStr(tk, "status", "notStarted");
-                string dueText = string.Empty;
-                if (tk.ContainsKey("dueDateTime") && tk["dueDateTime"].ValueType == JsonValueType.Object)
+                if (!await EnsureValidTokenAsync(acc, clientId)) break;
+
+                string lJson = await GetJsonAsync(listsNextUrl, acc.AccessToken);
+                if (string.IsNullOrEmpty(lJson)) break;
+
+                JsonObject lRoot = JsonObject.Parse(lJson);
+                if (lRoot.ContainsKey("value") && lRoot["value"].ValueType == JsonValueType.Array)
                 {
-                    string rawDue = GetStr(tk["dueDateTime"].GetObject(), "dateTime", string.Empty);
-                    DateTime d;
-                    if (DateTime.TryParse(rawDue, out d)) dueText = d.ToString("MMM d");
+                    JsonArray lArr = lRoot["value"].GetArray();
+                    for (int i = 0; i < lArr.Count; i++)
+                    {
+                        string lid = GetStr(lArr[i].GetObject(), "id", string.Empty);
+                        if (!string.IsNullOrEmpty(lid)) listIds.Add(lid);
+                    }
                 }
-                list.Add(new TaskItem
+                listsNextUrl = GetStr(lRoot, "@odata.nextLink", string.Empty);
+            }
+
+            for (int li = 0; li < listIds.Count; li++)
+            {
+                string listId = listIds[li];
+                string nextUrl = "https://graph.microsoft.com/v1.0/me/todo/lists/" + Uri.EscapeDataString(listId) + "/tasks?$top=100";
+                while (!string.IsNullOrEmpty(nextUrl))
                 {
-                    Id = GetStr(tk, "id", Guid.NewGuid().ToString("N")),
-                    AccountId = acc.Id,
-                    ListId = listId,
-                    Title = GetStr(tk, "title", string.Empty),
-                    DueText = dueText,
-                    IsCompleted = string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase),
-                    Source = "Microsoft To Do"
-                });
+                    if (!await EnsureValidTokenAsync(acc, clientId)) break;
+
+                    string json = await GetJsonAsync(nextUrl, acc.AccessToken);
+                    if (string.IsNullOrEmpty(json)) break;
+
+                    JsonObject root = JsonObject.Parse(json);
+                    if (root.ContainsKey("value") && root["value"].ValueType == JsonValueType.Array)
+                    {
+                        JsonArray arr = root["value"].GetArray();
+                        for (int i = 0; i < arr.Count; i++)
+                        {
+                            JsonObject tk = arr[i].GetObject();
+                            string status = GetStr(tk, "status", "notStarted");
+                            string dueText = string.Empty;
+                            if (tk.ContainsKey("dueDateTime") && tk["dueDateTime"].ValueType == JsonValueType.Object)
+                            {
+                                string rawDue = GetStr(tk["dueDateTime"].GetObject(), "dateTime", string.Empty);
+                                DateTime d;
+                                if (DateTime.TryParse(rawDue, out d)) dueText = d.ToString("MMM d");
+                            }
+                            list.Add(new TaskItem
+                            {
+                                Id = GetStr(tk, "id", Guid.NewGuid().ToString("N")),
+                                AccountId = acc.Id,
+                                ListId = listId,
+                                Title = GetStr(tk, "title", string.Empty),
+                                DueText = dueText,
+                                IsCompleted = string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase),
+                                Source = "Microsoft To Do"
+                            });
+                        }
+                    }
+
+                    nextUrl = GetStr(root, "@odata.nextLink", string.Empty);
+                }
             }
             return list;
         }
@@ -597,47 +674,55 @@ namespace MetroWorkspaceW10M.Services
             List<OneDriveItem> list = new List<OneDriveItem>();
             if (!await EnsureValidTokenAsync(acc, clientId)) return list;
 
-            string url = string.IsNullOrWhiteSpace(folderId)
-                ? "https://graph.microsoft.com/v1.0/me/drive/root/children?$top=100&$orderby=name"
-                : "https://graph.microsoft.com/v1.0/me/drive/items/" + Uri.EscapeDataString(folderId) + "/children?$top=100&$orderby=name";
+            string nextUrl = string.IsNullOrWhiteSpace(folderId)
+                ? "https://graph.microsoft.com/v1.0/me/drive/root/children?$top=200&$orderby=name"
+                : "https://graph.microsoft.com/v1.0/me/drive/items/" + Uri.EscapeDataString(folderId) + "/children?$top=200&$orderby=name";
 
-            string json = await GetJsonAsync(url, acc.AccessToken);
-            if (string.IsNullOrEmpty(json)) return list;
-
-            JsonObject root = JsonObject.Parse(json);
-            if (!root.ContainsKey("value") || root["value"].ValueType != JsonValueType.Array) return list;
-
-            JsonArray arr = root["value"].GetArray();
-            for (int i = 0; i < arr.Count; i++)
+            while (!string.IsNullOrEmpty(nextUrl))
             {
-                JsonObject it = arr[i].GetObject();
-                bool isFolder = it.ContainsKey("folder") && it["folder"].ValueType == JsonValueType.Object;
-                long size = GetLong(it, "size", 0);
-                string modRaw = GetStr(it, "lastModifiedDateTime", string.Empty);
-                string modText = string.Empty;
-                DateTimeOffset dto;
-                if (DateTimeOffset.TryParse(modRaw, out dto))
+                if (!await EnsureValidTokenAsync(acc, clientId)) break;
+
+                string json = await GetJsonAsync(nextUrl, acc.AccessToken);
+                if (string.IsNullOrEmpty(json)) break;
+
+                JsonObject root = JsonObject.Parse(json);
+                if (root.ContainsKey("value") && root["value"].ValueType == JsonValueType.Array)
                 {
-                    modText = dto.ToLocalTime().ToString("MMM d, yyyy");
-                }
-                string parentId = string.Empty;
-                if (it.ContainsKey("parentReference") && it["parentReference"].ValueType == JsonValueType.Object)
-                {
-                    parentId = GetStr(it["parentReference"].GetObject(), "id", string.Empty);
+                    JsonArray arr = root["value"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject it = arr[i].GetObject();
+                        bool isFolder = it.ContainsKey("folder") && it["folder"].ValueType == JsonValueType.Object;
+                        long size = GetLong(it, "size", 0);
+                        string modRaw = GetStr(it, "lastModifiedDateTime", string.Empty);
+                        string modText = string.Empty;
+                        DateTimeOffset dto;
+                        if (DateTimeOffset.TryParse(modRaw, out dto))
+                        {
+                            modText = dto.ToLocalTime().ToString("MMM d, yyyy");
+                        }
+                        string parentId = string.Empty;
+                        if (it.ContainsKey("parentReference") && it["parentReference"].ValueType == JsonValueType.Object)
+                        {
+                            parentId = GetStr(it["parentReference"].GetObject(), "id", string.Empty);
+                        }
+
+                        list.Add(new OneDriveItem
+                        {
+                            Id = GetStr(it, "id", string.Empty),
+                            AccountId = acc.Id,
+                            Name = GetStr(it, "name", "(Unnamed)"),
+                            IsFolder = isFolder,
+                            SizeBytes = size,
+                            SizeText = isFolder ? "FOLDER" : FormatFileSize(size),
+                            ModifiedText = modText,
+                            ParentId = parentId,
+                            WebUrl = GetStr(it, "webUrl", string.Empty)
+                        });
+                    }
                 }
 
-                list.Add(new OneDriveItem
-                {
-                    Id = GetStr(it, "id", string.Empty),
-                    AccountId = acc.Id,
-                    Name = GetStr(it, "name", "(Unnamed)"),
-                    IsFolder = isFolder,
-                    SizeBytes = size,
-                    SizeText = isFolder ? "FOLDER" : FormatFileSize(size),
-                    ModifiedText = modText,
-                    ParentId = parentId,
-                    WebUrl = GetStr(it, "webUrl", string.Empty)
-                });
+                nextUrl = GetStr(root, "@odata.nextLink", string.Empty);
             }
 
             // Sort folders first, then alphabetical
@@ -797,38 +882,46 @@ namespace MetroWorkspaceW10M.Services
             List<NoteItem> list = new List<NoteItem>();
             if (!await EnsureValidTokenAsync(acc, clientId)) return list;
 
-            string url = "https://graph.microsoft.com/v1.0/me/onenote/pages?$top=40&$orderby=lastModifiedDateTime desc";
-            string json = await GetJsonAsync(url, acc.AccessToken);
-            if (string.IsNullOrEmpty(json)) return list;
-
-            JsonObject root = JsonObject.Parse(json);
-            if (!root.ContainsKey("value") || root["value"].ValueType != JsonValueType.Array) return list;
-
-            JsonArray arr = root["value"].GetArray();
-            for (int i = 0; i < arr.Count; i++)
+            string nextUrl = "https://graph.microsoft.com/v1.0/me/onenote/pages?$top=100&$orderby=lastModifiedDateTime desc";
+            while (!string.IsNullOrEmpty(nextUrl))
             {
-                JsonObject p = arr[i].GetObject();
-                string sectionName = "OneNote";
-                if (p.ContainsKey("parentSection") && p["parentSection"].ValueType == JsonValueType.Object)
+                if (!await EnsureValidTokenAsync(acc, clientId)) break;
+
+                string json = await GetJsonAsync(nextUrl, acc.AccessToken);
+                if (string.IsNullOrEmpty(json)) break;
+
+                JsonObject root = JsonObject.Parse(json);
+                if (root.ContainsKey("value") && root["value"].ValueType == JsonValueType.Array)
                 {
-                    sectionName = GetStr(p["parentSection"].GetObject(), "displayName", "OneNote");
+                    JsonArray arr = root["value"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject p = arr[i].GetObject();
+                        string sectionName = "OneNote";
+                        if (p.ContainsKey("parentSection") && p["parentSection"].ValueType == JsonValueType.Object)
+                        {
+                            sectionName = GetStr(p["parentSection"].GetObject(), "displayName", "OneNote");
+                        }
+                        string modRaw = GetStr(p, "lastModifiedDateTime", string.Empty);
+                        string modText = string.Empty;
+                        DateTimeOffset dto;
+                        if (DateTimeOffset.TryParse(modRaw, out dto))
+                        {
+                            modText = dto.ToLocalTime().ToString("MMM d, h:mm tt");
+                        }
+                        list.Add(new NoteItem
+                        {
+                            Id = GetStr(p, "id", Guid.NewGuid().ToString("N")),
+                            AccountId = acc.Id,
+                            Title = GetStr(p, "title", "(Untitled Note)"),
+                            SectionName = sectionName,
+                            ModifiedText = modText,
+                            Source = "OneNote"
+                        });
+                    }
                 }
-                string modRaw = GetStr(p, "lastModifiedDateTime", string.Empty);
-                string modText = string.Empty;
-                DateTimeOffset dto;
-                if (DateTimeOffset.TryParse(modRaw, out dto))
-                {
-                    modText = dto.ToLocalTime().ToString("MMM d, h:mm tt");
-                }
-                list.Add(new NoteItem
-                {
-                    Id = GetStr(p, "id", Guid.NewGuid().ToString("N")),
-                    AccountId = acc.Id,
-                    Title = GetStr(p, "title", "(Untitled Note)"),
-                    SectionName = sectionName,
-                    ModifiedText = modText,
-                    Source = "OneNote"
-                });
+
+                nextUrl = GetStr(root, "@odata.nextLink", string.Empty);
             }
             return list;
         }

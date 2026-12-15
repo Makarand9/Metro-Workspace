@@ -40,8 +40,8 @@ namespace MetroWorkspaceW10M.Services
                     loaded.Settings.GoogleClientId = GetStr(s, "googleClientId", string.Empty);
                     loaded.Settings.GoogleClientSecret = GetStr(s, "googleClientSecret", string.Empty);
                     loaded.Settings.MicrosoftClientId = GetStr(s, "microsoftClientId", string.Empty);
-                    loaded.Settings.DefaultSyncDays = GetInt(s, "defaultSyncDays", 14);
-                    loaded.Settings.DefaultMaxMessages = GetInt(s, "defaultMaxMessages", 50);
+                    loaded.Settings.DefaultSyncDays = GetInt(s, "defaultSyncDays", 0);
+                    loaded.Settings.DefaultMaxMessages = GetInt(s, "defaultMaxMessages", 0);
                     loaded.Settings.AutoRefreshMinutes = GetInt(s, "autoRefreshMinutes", 15);
                     loaded.Settings.AutoLoadRemoteImages = GetBool(s, "autoLoadRemoteImages", true);
                     loaded.Settings.ShowSnippets = GetBool(s, "showSnippets", true);
@@ -78,8 +78,8 @@ namespace MetroWorkspaceW10M.Services
                             AccessToken = GetStr(a, "accessToken", string.Empty),
                             RefreshToken = GetStr(a, "refreshToken", string.Empty),
                             TokenExpiryUtcTicks = GetLong(a, "tokenExpiryUtcTicks", 0),
-                            SyncDays = GetInt(a, "syncDays", 14),
-                            MaxMessages = GetInt(a, "maxMessages", 50),
+                            SyncDays = GetInt(a, "syncDays", 0),
+                            MaxMessages = GetInt(a, "maxMessages", 0),
                             SyncEmail = GetBool(a, "syncEmail", true),
                             SyncContacts = GetBool(a, "syncContacts", true),
                             SyncCalendar = GetBool(a, "syncCalendar", true),
@@ -269,7 +269,7 @@ namespace MetroWorkspaceW10M.Services
                 root["accounts"] = accArr;
 
                 JsonArray msgArr = new JsonArray();
-                int msgCap = Math.Min(400, Data.Messages.Count);
+                int msgCap = Data.Messages.Count;
                 for (int i = 0; i < msgCap; i++)
                 {
                     MailMessageItem m = Data.Messages[i];
@@ -300,7 +300,7 @@ namespace MetroWorkspaceW10M.Services
                 root["messages"] = msgArr;
 
                 JsonArray conArr = new JsonArray();
-                int conCap = Math.Min(1000, Data.Contacts.Count);
+                int conCap = Data.Contacts.Count;
                 for (int i = 0; i < conCap; i++)
                 {
                     ContactItem c = Data.Contacts[i];
@@ -317,7 +317,7 @@ namespace MetroWorkspaceW10M.Services
                 root["contacts"] = conArr;
 
                 JsonArray evArr = new JsonArray();
-                int evCap = Math.Min(300, Data.Events.Count);
+                int evCap = Data.Events.Count;
                 for (int i = 0; i < evCap; i++)
                 {
                     CalendarEventItem ev = Data.Events[i];
@@ -338,7 +338,7 @@ namespace MetroWorkspaceW10M.Services
                 root["events"] = evArr;
 
                 JsonArray tkArr = new JsonArray();
-                int tkCap = Math.Min(300, Data.Tasks.Count);
+                int tkCap = Data.Tasks.Count;
                 for (int i = 0; i < tkCap; i++)
                 {
                     TaskItem tk = Data.Tasks[i];
@@ -356,7 +356,7 @@ namespace MetroWorkspaceW10M.Services
                 root["tasks"] = tkArr;
 
                 JsonArray noteArr = new JsonArray();
-                int noteCap = Math.Min(150, Data.Notes.Count);
+                int noteCap = Data.Notes.Count;
                 for (int i = 0; i < noteCap; i++)
                 {
                     NoteItem n = Data.Notes[i];

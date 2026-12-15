@@ -50,7 +50,7 @@
                 <Border x:Name="EyebrowAccentDot" Width="8" Height="8" Background="#FF00ABA9" Margin="0,0,8,0" VerticalAlignment="Center" />
                 <TextBlock x:Name="HeaderTitle" Text="METRO WORKSPACE" FontSize="12" FontWeight="Bold" Foreground="#FFFFFFFF" CharacterSpacing="140" VerticalAlignment="Center" />
             </StackPanel>
-            <TextBlock x:Name="HeaderTelemetry" Grid.Column="1" Text="W10M  v0.0.4" FontFamily="Consolas" FontSize="11" Foreground="#FF00ABA9" VerticalAlignment="Center" />
+            <TextBlock x:Name="HeaderTelemetry" Grid.Column="1" Text="W10M  v0.0.5" FontFamily="Consolas" FontSize="11" Foreground="#FF00ABA9" VerticalAlignment="Center" />
         </Grid>
 
         <!-- METRO LIVE STATUS / TOAST STRIP -->
@@ -257,7 +257,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="CalendarHeaderDate" Text="NEXT 30 DAYS AGENDA" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" VerticalAlignment="Center" />
+                            <TextBlock x:Name="CalendarHeaderDate" Text="ALL EVENTS (PAST &amp; UPCOMING)" FontSize="11" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="100" VerticalAlignment="Center" />
                             <Button x:Name="ToggleNewEventBtn" Grid.Column="1" Content="+ NEW EVENT" Click="ToggleNewEventBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="10,5" />
                         </Grid>
                         <Border x:Name="NewEventForm" Visibility="Collapsed" Background="#FF111111" BorderBrush="#FF00ABA9" BorderThickness="2,0,0,0" Padding="10" Margin="0,8,0,0">
@@ -433,17 +433,21 @@
                             <StackPanel>
                                 <TextBlock Text="Sync Window (Days)" FontSize="12" Foreground="#FFDDDDDD" Margin="0,0,0,3" />
                                 <ComboBox x:Name="SyncDaysCombo" HorizontalAlignment="Stretch" Margin="0,0,0,8">
+                                    <ComboBoxItem Content="ALL (No Limit)" />
                                     <ComboBoxItem Content="7" />
                                     <ComboBoxItem Content="14" />
                                     <ComboBoxItem Content="30" />
                                     <ComboBoxItem Content="90" />
+                                    <ComboBoxItem Content="365" />
                                 </ComboBox>
 
                                 <TextBlock Text="Max Messages per Sync" FontSize="12" Foreground="#FFDDDDDD" Margin="0,0,0,3" />
                                 <ComboBox x:Name="MaxMsgCombo" HorizontalAlignment="Stretch" Margin="0,0,0,8">
-                                    <ComboBoxItem Content="20" />
-                                    <ComboBoxItem Content="35" />
+                                    <ComboBoxItem Content="ALL (No Limit)" />
                                     <ComboBoxItem Content="50" />
+                                    <ComboBoxItem Content="100" />
+                                    <ComboBoxItem Content="250" />
+                                    <ComboBoxItem Content="500" />
                                 </ComboBox>
 
                                 <TextBlock Text="Auto-Refresh Interval (Minutes)" FontSize="12" Foreground="#FFDDDDDD" Margin="0,0,0,3" />
@@ -489,7 +493,7 @@
                                     <Button x:Name="CopyLogBtn" Grid.Column="2" Content="COPY CONSOLE" Click="CopyLogBtn_Click" Style="{StaticResource MetroOutlineBtn}" HorizontalAlignment="Stretch" />
                                 </Grid>
                                 <Border Background="#FF000000" BorderBrush="#FF262626" BorderThickness="1" Padding="8">
-                                    <TextBlock x:Name="DiagLogText" Text="[READY] Metro Workspace v0.0.4.0 initialized." FontFamily="Consolas" FontSize="11" Foreground="#FF00E676" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="DiagLogText" Text="[READY] Metro Workspace v0.0.5.0 initialized." FontFamily="Consolas" FontSize="11" Foreground="#FF00E676" TextWrapping="Wrap" />
                                 </Border>
                             </StackPanel>
                         </Border>

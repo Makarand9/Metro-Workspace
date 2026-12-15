@@ -27,8 +27,8 @@ namespace MetroWorkspaceW10M.Services
         private static HttpClient CreateClient()
         {
             HttpClient c = new HttpClient();
-            c.Timeout = TimeSpan.FromSeconds(30);
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.1");
+            c.Timeout = TimeSpan.FromSeconds(45);
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.5");
             return c;
         }
 
@@ -179,36 +179,61 @@ namespace MetroWorkspaceW10M.Services
             List<MailMessageItem> list = new List<MailMessageItem>();
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
 
-            int cap = Math.Max(5, Math.Min(60, maxResults));
-            StringBuilder url = new StringBuilder("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=" + cap);
-
+            bool unlimited = (maxResults <= 0);
+            int targetCount = unlimited ? int.MaxValue : Math.Max(1, maxResults);
             string label = MapFolderToGmailLabel(folder);
-            if (!string.IsNullOrEmpty(label))
+
+            List<string> msgIds = new List<string>();
+            string pageToken = string.Empty;
+
+            while (msgIds.Count < targetCount)
             {
-                url.Append("&labelIds=").Append(Uri.EscapeDataString(label));
+                if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
+
+                int pageSize = unlimited ? 500 : Math.Min(500, targetCount - msgIds.Count);
+                StringBuilder url = new StringBuilder("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=" + pageSize);
+                if (!string.IsNullOrEmpty(label))
+                {
+                    url.Append("&labelIds=").Append(Uri.EscapeDataString(label));
+                }
+                if (!string.IsNullOrWhiteSpace(searchQuery))
+                {
+                    url.Append("&q=").Append(Uri.EscapeDataString(searchQuery.Trim()));
+                }
+                if (!string.IsNullOrEmpty(pageToken))
+                {
+                    url.Append("&pageToken=").Append(Uri.EscapeDataString(pageToken));
+                }
+
+                string listJson = await GetJsonAsync(url.ToString(), acc.AccessToken);
+                if (string.IsNullOrEmpty(listJson)) break;
+
+                JsonObject root = JsonObject.Parse(listJson);
+                if (root.ContainsKey("messages") && root["messages"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray arr = root["messages"].GetArray();
+                    for (int i = 0; i < arr.Count && msgIds.Count < targetCount; i++)
+                    {
+                        JsonObject stub = arr[i].GetObject();
+                        string msgId = GetStr(stub, "id", string.Empty);
+                        if (!string.IsNullOrEmpty(msgId)) msgIds.Add(msgId);
+                    }
+                }
+
+                pageToken = GetStr(root, "nextPageToken", string.Empty);
+                if (string.IsNullOrEmpty(pageToken)) break;
             }
-            if (!string.IsNullOrWhiteSpace(searchQuery))
+
+            for (int i = 0; i < msgIds.Count; i++)
             {
-                url.Append("&q=").Append(Uri.EscapeDataString(searchQuery.Trim()));
-            }
-
-            string listJson = await GetJsonAsync(url.ToString(), acc.AccessToken);
-            if (string.IsNullOrEmpty(listJson)) return list;
-
-            JsonObject root = JsonObject.Parse(listJson);
-            if (!root.ContainsKey("messages") || root["messages"].ValueType != JsonValueType.Array) return list;
-
-            JsonArray arr = root["messages"].GetArray();
-            int fetchCount = Math.Min(arr.Count, cap);
-            for (int i = 0; i < fetchCount; i++)
-            {
-                JsonObject stub = arr[i].GetObject();
-                string msgId = GetStr(stub, "id", string.Empty);
-                if (string.IsNullOrEmpty(msgId)) continue;
+                if (i > 0 && (i % 100 == 0))
+                {
+                    if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
+                }
 
                 try
                 {
-                    string detailUrl = "https://gmail.googleapis.com/gmail/v1/users/me/messages/" + Uri.EscapeDataString(msgId) + "?format=full";
+                    string detailUrl = "https://gmail.googleapis.com/gmail/v1/users/me/messages/" + Uri.EscapeDataString(msgIds[i]) + "?format=full";
                     string detailJson = await GetJsonAsync(detailUrl, acc.AccessToken);
                     if (string.IsNullOrEmpty(detailJson)) continue;
                     MailMessageItem item = ParseGmailMessage(detailJson, acc, folder);
@@ -302,50 +327,65 @@ namespace MetroWorkspaceW10M.Services
             List<ContactItem> list = new List<ContactItem>();
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
 
-            string url = "https://people.googleapis.com/v1/people/me/connections?pageSize=250&personFields=names,emailAddresses,phoneNumbers,organizations";
-            string json = await GetJsonAsync(url, acc.AccessToken);
-            if (string.IsNullOrEmpty(json)) return list;
-
-            JsonObject root = JsonObject.Parse(json);
-            if (!root.ContainsKey("connections") || root["connections"].ValueType != JsonValueType.Array) return list;
-
-            JsonArray arr = root["connections"].GetArray();
-            for (int i = 0; i < arr.Count; i++)
+            string pageToken = string.Empty;
+            while (true)
             {
-                JsonObject p = arr[i].GetObject();
-                ContactItem c = new ContactItem
-                {
-                    Id = GetStr(p, "resourceName", Guid.NewGuid().ToString("N")),
-                    AccountId = acc.Id,
-                    Source = "Google (" + acc.Email + ")"
-                };
+                if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
 
-                if (p.ContainsKey("names") && p["names"].ValueType == JsonValueType.Array)
+                string url = "https://people.googleapis.com/v1/people/me/connections?pageSize=1000&personFields=names,emailAddresses,phoneNumbers,organizations";
+                if (!string.IsNullOrEmpty(pageToken))
                 {
-                    JsonArray names = p["names"].GetArray();
-                    if (names.Count > 0) c.DisplayName = GetStr(names[0].GetObject(), "displayName", string.Empty);
-                }
-                if (p.ContainsKey("emailAddresses") && p["emailAddresses"].ValueType == JsonValueType.Array)
-                {
-                    JsonArray emails = p["emailAddresses"].GetArray();
-                    if (emails.Count > 0) c.Email = GetStr(emails[0].GetObject(), "value", string.Empty);
-                }
-                if (p.ContainsKey("phoneNumbers") && p["phoneNumbers"].ValueType == JsonValueType.Array)
-                {
-                    JsonArray phones = p["phoneNumbers"].GetArray();
-                    if (phones.Count > 0) c.Phone = GetStr(phones[0].GetObject(), "value", string.Empty);
-                }
-                if (p.ContainsKey("organizations") && p["organizations"].ValueType == JsonValueType.Array)
-                {
-                    JsonArray orgs = p["organizations"].GetArray();
-                    if (orgs.Count > 0) c.Organization = GetStr(orgs[0].GetObject(), "name", string.Empty);
+                    url += "&pageToken=" + Uri.EscapeDataString(pageToken);
                 }
 
-                if (string.IsNullOrWhiteSpace(c.DisplayName))
+                string json = await GetJsonAsync(url, acc.AccessToken);
+                if (string.IsNullOrEmpty(json)) break;
+
+                JsonObject root = JsonObject.Parse(json);
+                if (root.ContainsKey("connections") && root["connections"].ValueType == JsonValueType.Array)
                 {
-                    c.DisplayName = !string.IsNullOrWhiteSpace(c.Email) ? c.Email : c.Phone;
+                    JsonArray arr = root["connections"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject p = arr[i].GetObject();
+                        ContactItem c = new ContactItem
+                        {
+                            Id = GetStr(p, "resourceName", Guid.NewGuid().ToString("N")),
+                            AccountId = acc.Id,
+                            Source = "Google (" + acc.Email + ")"
+                        };
+
+                        if (p.ContainsKey("names") && p["names"].ValueType == JsonValueType.Array)
+                        {
+                            JsonArray names = p["names"].GetArray();
+                            if (names.Count > 0) c.DisplayName = GetStr(names[0].GetObject(), "displayName", string.Empty);
+                        }
+                        if (p.ContainsKey("emailAddresses") && p["emailAddresses"].ValueType == JsonValueType.Array)
+                        {
+                            JsonArray emails = p["emailAddresses"].GetArray();
+                            if (emails.Count > 0) c.Email = GetStr(emails[0].GetObject(), "value", string.Empty);
+                        }
+                        if (p.ContainsKey("phoneNumbers") && p["phoneNumbers"].ValueType == JsonValueType.Array)
+                        {
+                            JsonArray phones = p["phoneNumbers"].GetArray();
+                            if (phones.Count > 0) c.Phone = GetStr(phones[0].GetObject(), "value", string.Empty);
+                        }
+                        if (p.ContainsKey("organizations") && p["organizations"].ValueType == JsonValueType.Array)
+                        {
+                            JsonArray orgs = p["organizations"].GetArray();
+                            if (orgs.Count > 0) c.Organization = GetStr(orgs[0].GetObject(), "name", string.Empty);
+                        }
+
+                        if (string.IsNullOrWhiteSpace(c.DisplayName))
+                        {
+                            c.DisplayName = !string.IsNullOrWhiteSpace(c.Email) ? c.Email : c.Phone;
+                        }
+                        if (!string.IsNullOrWhiteSpace(c.DisplayName)) list.Add(c);
+                    }
                 }
-                if (!string.IsNullOrWhiteSpace(c.DisplayName)) list.Add(c);
+
+                pageToken = GetStr(root, "nextPageToken", string.Empty);
+                if (string.IsNullOrEmpty(pageToken)) break;
             }
             return list;
         }
@@ -401,73 +441,97 @@ namespace MetroWorkspaceW10M.Services
             List<CalendarEventItem> list = new List<CalendarEventItem>();
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
 
-            string timeMin = DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
-            string timeMax = DateTime.UtcNow.AddDays(Math.Max(7, daysAhead)).ToString("yyyy-MM-ddTHH:mm:ssZ");
-            string url = "https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=100"
+            string timeMin = (daysAhead <= 0)
+                ? DateTime.UtcNow.AddYears(-15).ToString("yyyy-MM-ddTHH:mm:ssZ")
+                : DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            string timeMax = (daysAhead <= 0)
+                ? DateTime.UtcNow.AddYears(10).ToString("yyyy-MM-ddTHH:mm:ssZ")
+                : DateTime.UtcNow.AddDays(daysAhead).ToString("yyyy-MM-ddTHH:mm:ssZ");
+
+            string baseUrl = "https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=250"
                 + "&timeMin=" + Uri.EscapeDataString(timeMin)
                 + "&timeMax=" + Uri.EscapeDataString(timeMax);
 
-            string json = await GetJsonAsync(url, acc.AccessToken);
-            if (string.IsNullOrEmpty(json)) return list;
+            string pageToken = string.Empty;
+            int currentYear = DateTime.Now.Year;
 
-            JsonObject root = JsonObject.Parse(json);
-            if (!root.ContainsKey("items") || root["items"].ValueType != JsonValueType.Array) return list;
-
-            JsonArray arr = root["items"].GetArray();
-            for (int i = 0; i < arr.Count; i++)
+            while (true)
             {
-                JsonObject ev = arr[i].GetObject();
-                CalendarEventItem item = new CalendarEventItem
-                {
-                    Id = GetStr(ev, "id", Guid.NewGuid().ToString("N")),
-                    AccountId = acc.Id,
-                    Title = GetStr(ev, "summary", "(Untitled Event)"),
-                    Location = GetStr(ev, "location", string.Empty),
-                    Description = GetStr(ev, "description", string.Empty),
-                    Source = "Google",
-                    ColorHex = acc.ColorHex
-                };
+                if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
 
-                if (ev.ContainsKey("start") && ev["start"].ValueType == JsonValueType.Object)
+                string url = string.IsNullOrEmpty(pageToken)
+                    ? baseUrl
+                    : baseUrl + "&pageToken=" + Uri.EscapeDataString(pageToken);
+
+                string json = await GetJsonAsync(url, acc.AccessToken);
+                if (string.IsNullOrEmpty(json)) break;
+
+                JsonObject root = JsonObject.Parse(json);
+                if (root.ContainsKey("items") && root["items"].ValueType == JsonValueType.Array)
                 {
-                    JsonObject st = ev["start"].GetObject();
-                    string dt = GetStr(st, "dateTime", string.Empty);
-                    string dOnly = GetStr(st, "date", string.Empty);
-                    if (!string.IsNullOrEmpty(dt))
+                    JsonArray arr = root["items"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
                     {
-                        DateTimeOffset dto;
-                        if (DateTimeOffset.TryParse(dt, out dto))
+                        JsonObject ev = arr[i].GetObject();
+                        CalendarEventItem item = new CalendarEventItem
                         {
-                            item.StartUtcTicks = dto.UtcTicks;
-                            item.StartText = dto.ToLocalTime().ToString("ddd, MMM d  h:mm tt");
-                        }
-                        else item.StartText = dt;
-                    }
-                    else if (!string.IsNullOrEmpty(dOnly))
-                    {
-                        item.IsAllDay = true;
-                        DateTime d;
-                        if (DateTime.TryParse(dOnly, out d))
+                            Id = GetStr(ev, "id", Guid.NewGuid().ToString("N")),
+                            AccountId = acc.Id,
+                            Title = GetStr(ev, "summary", "(Untitled Event)"),
+                            Location = GetStr(ev, "location", string.Empty),
+                            Description = GetStr(ev, "description", string.Empty),
+                            Source = "Google",
+                            ColorHex = acc.ColorHex
+                        };
+
+                        if (ev.ContainsKey("start") && ev["start"].ValueType == JsonValueType.Object)
                         {
-                            item.StartUtcTicks = d.ToUniversalTime().Ticks;
-                            item.StartText = d.ToString("ddd, MMM d") + " (All Day)";
+                            JsonObject st = ev["start"].GetObject();
+                            string dt = GetStr(st, "dateTime", string.Empty);
+                            string dOnly = GetStr(st, "date", string.Empty);
+                            if (!string.IsNullOrEmpty(dt))
+                            {
+                                DateTimeOffset dto;
+                                if (DateTimeOffset.TryParse(dt, out dto))
+                                {
+                                    DateTimeOffset local = dto.ToLocalTime();
+                                    item.StartUtcTicks = dto.UtcTicks;
+                                    item.StartText = (local.Year == currentYear)
+                                        ? local.ToString("ddd, MMM d  h:mm tt")
+                                        : local.ToString("ddd, MMM d, yyyy  h:mm tt");
+                                }
+                                else item.StartText = dt;
+                            }
+                            else if (!string.IsNullOrEmpty(dOnly))
+                            {
+                                item.IsAllDay = true;
+                                DateTime d;
+                                if (DateTime.TryParse(dOnly, out d))
+                                {
+                                    item.StartUtcTicks = d.ToUniversalTime().Ticks;
+                                    item.StartText = ((d.Year == currentYear) ? d.ToString("ddd, MMM d") : d.ToString("ddd, MMM d, yyyy")) + " (All Day)";
+                                }
+                                else item.StartText = dOnly;
+                            }
                         }
-                        else item.StartText = dOnly;
+
+                        if (ev.ContainsKey("end") && ev["end"].ValueType == JsonValueType.Object)
+                        {
+                            JsonObject en = ev["end"].GetObject();
+                            string dt = GetStr(en, "dateTime", string.Empty);
+                            if (!string.IsNullOrEmpty(dt))
+                            {
+                                DateTimeOffset dto;
+                                if (DateTimeOffset.TryParse(dt, out dto)) item.EndText = dto.ToLocalTime().ToString("h:mm tt");
+                            }
+                        }
+
+                        list.Add(item);
                     }
                 }
 
-                if (ev.ContainsKey("end") && ev["end"].ValueType == JsonValueType.Object)
-                {
-                    JsonObject en = ev["end"].GetObject();
-                    string dt = GetStr(en, "dateTime", string.Empty);
-                    if (!string.IsNullOrEmpty(dt))
-                    {
-                        DateTimeOffset dto;
-                        if (DateTimeOffset.TryParse(dt, out dto)) item.EndText = dto.ToLocalTime().ToString("h:mm tt");
-                    }
-                }
-
-                list.Add(item);
+                pageToken = GetStr(root, "nextPageToken", string.Empty);
+                if (string.IsNullOrEmpty(pageToken)) break;
             }
             return list;
         }
@@ -507,37 +571,86 @@ namespace MetroWorkspaceW10M.Services
             List<TaskItem> list = new List<TaskItem>();
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
 
-            string json = await GetJsonAsync("https://tasks.googleapis.com/tasks/v1/lists/@default/tasks?showCompleted=true&maxResults=100", acc.AccessToken);
-            if (string.IsNullOrEmpty(json)) return list;
-
-            JsonObject root = JsonObject.Parse(json);
-            if (!root.ContainsKey("items") || root["items"].ValueType != JsonValueType.Array) return list;
-
-            JsonArray arr = root["items"].GetArray();
-            for (int i = 0; i < arr.Count; i++)
+            List<string> taskListIds = new List<string>();
+            string listPageToken = string.Empty;
+            while (true)
             {
-                JsonObject t = arr[i].GetObject();
-                string title = GetStr(t, "title", string.Empty);
-                if (string.IsNullOrWhiteSpace(title)) continue;
-                string status = GetStr(t, "status", "needsAction");
-                string due = GetStr(t, "due", string.Empty);
-                string dueText = string.Empty;
-                if (!string.IsNullOrEmpty(due))
+                string listsUrl = "https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100";
+                if (!string.IsNullOrEmpty(listPageToken))
                 {
-                    DateTimeOffset dto;
-                    if (DateTimeOffset.TryParse(due, out dto)) dueText = dto.ToLocalTime().ToString("MMM d");
+                    listsUrl += "&pageToken=" + Uri.EscapeDataString(listPageToken);
                 }
-                list.Add(new TaskItem
+                string listsJson = await GetJsonAsync(listsUrl, acc.AccessToken);
+                if (string.IsNullOrEmpty(listsJson)) break;
+
+                JsonObject listsRoot = JsonObject.Parse(listsJson);
+                if (listsRoot.ContainsKey("items") && listsRoot["items"].ValueType == JsonValueType.Array)
                 {
-                    Id = GetStr(t, "id", Guid.NewGuid().ToString("N")),
-                    AccountId = acc.Id,
-                    ListId = "@default",
-                    Title = title,
-                    Notes = GetStr(t, "notes", string.Empty),
-                    DueText = dueText,
-                    IsCompleted = string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase),
-                    Source = "Google"
-                });
+                    JsonArray lArr = listsRoot["items"].GetArray();
+                    for (int i = 0; i < lArr.Count; i++)
+                    {
+                        string lid = GetStr(lArr[i].GetObject(), "id", string.Empty);
+                        if (!string.IsNullOrEmpty(lid)) taskListIds.Add(lid);
+                    }
+                }
+                listPageToken = GetStr(listsRoot, "nextPageToken", string.Empty);
+                if (string.IsNullOrEmpty(listPageToken)) break;
+            }
+
+            if (taskListIds.Count == 0) taskListIds.Add("@default");
+
+            for (int li = 0; li < taskListIds.Count; li++)
+            {
+                string listId = taskListIds[li];
+                string pageToken = string.Empty;
+                while (true)
+                {
+                    if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
+
+                    string url = "https://tasks.googleapis.com/tasks/v1/lists/" + Uri.EscapeDataString(listId)
+                        + "/tasks?showCompleted=true&showHidden=true&maxResults=100";
+                    if (!string.IsNullOrEmpty(pageToken))
+                    {
+                        url += "&pageToken=" + Uri.EscapeDataString(pageToken);
+                    }
+
+                    string json = await GetJsonAsync(url, acc.AccessToken);
+                    if (string.IsNullOrEmpty(json)) break;
+
+                    JsonObject root = JsonObject.Parse(json);
+                    if (root.ContainsKey("items") && root["items"].ValueType == JsonValueType.Array)
+                    {
+                        JsonArray arr = root["items"].GetArray();
+                        for (int i = 0; i < arr.Count; i++)
+                        {
+                            JsonObject t = arr[i].GetObject();
+                            string title = GetStr(t, "title", string.Empty);
+                            if (string.IsNullOrWhiteSpace(title)) continue;
+                            string status = GetStr(t, "status", "needsAction");
+                            string due = GetStr(t, "due", string.Empty);
+                            string dueText = string.Empty;
+                            if (!string.IsNullOrEmpty(due))
+                            {
+                                DateTimeOffset dto;
+                                if (DateTimeOffset.TryParse(due, out dto)) dueText = dto.ToLocalTime().ToString("MMM d");
+                            }
+                            list.Add(new TaskItem
+                            {
+                                Id = GetStr(t, "id", Guid.NewGuid().ToString("N")),
+                                AccountId = acc.Id,
+                                ListId = listId,
+                                Title = title,
+                                Notes = GetStr(t, "notes", string.Empty),
+                                DueText = dueText,
+                                IsCompleted = string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase),
+                                Source = "Google"
+                            });
+                        }
+                    }
+
+                    pageToken = GetStr(root, "nextPageToken", string.Empty);
+                    if (string.IsNullOrEmpty(pageToken)) break;
+                }
             }
             return list;
         }
@@ -570,7 +683,8 @@ namespace MetroWorkspaceW10M.Services
             payload["title"] = JsonValue.CreateStringValue(task.Title);
             payload["status"] = JsonValue.CreateStringValue(task.IsCompleted ? "completed" : "needsAction");
 
-            using (HttpRequestMessage req = new HttpRequestMessage(new HttpMethod("PATCH"), "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks/" + Uri.EscapeDataString(task.Id)))
+            string listId = string.IsNullOrEmpty(task.ListId) ? "@default" : task.ListId;
+            using (HttpRequestMessage req = new HttpRequestMessage(new HttpMethod("PATCH"), "https://tasks.googleapis.com/tasks/v1/lists/" + Uri.EscapeDataString(listId) + "/tasks/" + Uri.EscapeDataString(task.Id)))
             {
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
                 req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");

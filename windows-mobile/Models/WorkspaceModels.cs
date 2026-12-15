@@ -58,8 +58,8 @@ namespace MetroWorkspaceW10M.Models
             AccessToken = string.Empty;
             RefreshToken = string.Empty;
             TokenExpiryUtcTicks = 0;
-            SyncDays = 14;
-            MaxMessages = 50;
+            SyncDays = 0;
+            MaxMessages = 0;
             SyncEmail = true;
             SyncContacts = true;
             SyncCalendar = true;
@@ -260,8 +260,8 @@ namespace MetroWorkspaceW10M.Models
             GoogleClientId = string.Empty;
             GoogleClientSecret = string.Empty;
             MicrosoftClientId = string.Empty;
-            DefaultSyncDays = 14;
-            DefaultMaxMessages = 50;
+            DefaultSyncDays = 0;
+            DefaultMaxMessages = 0;
             AutoRefreshMinutes = 15;
             AutoLoadRemoteImages = true;
             ShowSnippets = true;

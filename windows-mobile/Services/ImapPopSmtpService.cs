@@ -136,7 +136,7 @@ namespace MetroWorkspaceW10M.Services
         private async Task<List<MailMessageItem>> FetchImapAsync(AccountConfig acc, string folder, int maxMessages)
         {
             List<MailMessageItem> results = new List<MailMessageItem>();
-            int cap = Math.Max(5, Math.Min(40, maxMessages));
+            int cap = maxMessages <= 0 ? int.MaxValue : Math.Max(5, maxMessages);
 
             using (StreamSocket sock = new StreamSocket())
             {
@@ -170,7 +170,7 @@ namespace MetroWorkspaceW10M.Services
                         return results;
                     }
 
-                    int startSeq = Math.Max(1, exists - cap + 1);
+                    int startSeq = (cap == int.MaxValue || exists <= cap) ? 1 : (exists - cap + 1);
                     int tagNum = 10;
                     for (int seq = exists; seq >= startSeq; seq--)
                     {
@@ -191,7 +191,7 @@ namespace MetroWorkspaceW10M.Services
         private async Task<List<MailMessageItem>> FetchPop3Async(AccountConfig acc, int maxMessages)
         {
             List<MailMessageItem> results = new List<MailMessageItem>();
-            int cap = Math.Max(5, Math.Min(30, maxMessages));
+            int cap = maxMessages <= 0 ? int.MaxValue : Math.Max(5, maxMessages);
 
             using (StreamSocket sock = new StreamSocket())
             {
@@ -219,7 +219,7 @@ namespace MetroWorkspaceW10M.Services
                         if (parts.Length >= 2) int.TryParse(parts[1], out total);
                     }
 
-                    int start = Math.Max(1, total - cap + 1);
+                    int start = (cap == int.MaxValue || total <= cap) ? 1 : (total - cap + 1);
                     for (int i = total; i >= start; i--)
                     {
                         await writer.WriteLineAsync("TOP " + i + " 120");

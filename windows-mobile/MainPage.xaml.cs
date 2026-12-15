@@ -60,7 +60,7 @@ namespace MetroWorkspaceW10M
             {
                 _storage.Data.Settings.AccentHex = "#00ABA9";
             }
-            Log("[INIT] Metro Workspace v0.0.4.0 (Full Microsoft Entra + Google Suite) ready.");
+            Log("[INIT] Metro Workspace v0.0.5.0 (Full Microsoft Entra + Google Suite) ready.");
             ApplyTheme();
             PopulateSettingsUi();
             RebuildAccountFilters();
@@ -233,7 +233,7 @@ namespace MetroWorkspaceW10M
             {
                 AccountConfig acc = _storage.Data.Accounts[i];
                 if (!acc.Enabled) continue;
-                int maxM = acc.MaxMessages > 0 ? acc.MaxMessages : s.DefaultMaxMessages;
+                int maxM = s.DefaultMaxMessages;
 
                 try
                 {
@@ -253,7 +253,7 @@ namespace MetroWorkspaceW10M
                         }
                         if (acc.SyncCalendar && string.IsNullOrWhiteSpace(searchQuery))
                         {
-                            List<CalendarEventItem> ev = await _google.FetchCalendarEventsAsync(acc, s.GoogleClientId, s.GoogleClientSecret, 30);
+                            List<CalendarEventItem> ev = await _google.FetchCalendarEventsAsync(acc, s.GoogleClientId, s.GoogleClientSecret, s.DefaultSyncDays);
                             freshEvents.AddRange(ev);
                             Log("[OK] Calendar (" + acc.Email + "): " + ev.Count + " events.");
                         }
@@ -280,7 +280,7 @@ namespace MetroWorkspaceW10M
                         }
                         if (acc.SyncCalendar && string.IsNullOrWhiteSpace(searchQuery))
                         {
-                            List<CalendarEventItem> ev = await _msGraph.FetchCalendarEventsAsync(acc, s.MicrosoftClientId, 30);
+                            List<CalendarEventItem> ev = await _msGraph.FetchCalendarEventsAsync(acc, s.MicrosoftClientId, s.DefaultSyncDays);
                             freshEvents.AddRange(ev);
                             Log("[OK] MS Calendar (" + acc.Email + "): " + ev.Count + " events.");
                         }
@@ -1552,8 +1552,8 @@ namespace MetroWorkspaceW10M
             MsClientIdBox.Text = s.MicrosoftClientId ?? string.Empty;
 
             SelectComboByText(ThemeCombo, s.Theme);
-            SelectComboByText(SyncDaysCombo, s.DefaultSyncDays.ToString());
-            SelectComboByText(MaxMsgCombo, s.DefaultMaxMessages.ToString());
+            SelectComboByText(SyncDaysCombo, s.DefaultSyncDays <= 0 ? "ALL (No Limit)" : s.DefaultSyncDays.ToString());
+            SelectComboByText(MaxMsgCombo, s.DefaultMaxMessages <= 0 ? "ALL (No Limit)" : s.DefaultMaxMessages.ToString());
             SelectComboByText(AutoRefreshCombo, s.AutoRefreshMinutes == 0 ? "0 (Manual)" : s.AutoRefreshMinutes.ToString());
             SelectComboByText(FontSizeCombo, s.FontSize);
 
@@ -1659,8 +1659,10 @@ namespace MetroWorkspaceW10M
         {
             WorkspaceSettings s = _storage.Data.Settings;
             int n;
-            if (int.TryParse(GetComboText(SyncDaysCombo), out n)) s.DefaultSyncDays = n;
-            if (int.TryParse(GetComboText(MaxMsgCombo), out n)) s.DefaultMaxMessages = n;
+            string sdText = GetComboText(SyncDaysCombo);
+            s.DefaultSyncDays = sdText.StartsWith("ALL") ? 0 : (int.TryParse(sdText, out n) ? n : 0);
+            string mmText = GetComboText(MaxMsgCombo);
+            s.DefaultMaxMessages = mmText.StartsWith("ALL") ? 0 : (int.TryParse(mmText, out n) ? n : 0);
             string ar = GetComboText(AutoRefreshCombo);
             s.AutoRefreshMinutes = ar.StartsWith("0") ? 0 : (int.TryParse(ar, out n) ? n : 15);
             s.FontSize = GetComboText(FontSizeCombo);
