@@ -498,7 +498,6 @@ namespace MetroWorkspaceW10M.Services
                 pageToken = GetStr(root, "nextPageToken", string.Empty);
                 if (string.IsNullOrEmpty(pageToken)) break;
             }
-            }
             return list;
         }
 
@@ -736,6 +735,7 @@ namespace MetroWorkspaceW10M.Services
 
                 pageToken = GetStr(root, "nextPageToken", string.Empty);
                 if (string.IsNullOrEmpty(pageToken)) break;
+            }
             }
             return list;
         }
