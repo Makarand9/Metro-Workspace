@@ -23,12 +23,13 @@ namespace MetroWorkspaceW10M.Services
     {
         private const string RedirectUri = "http://127.0.0.1";
         private static readonly HttpClient _http = CreateClient();
+        public string LastError { get; private set; }
 
         private static HttpClient CreateClient()
         {
             HttpClient c = new HttpClient();
             c.Timeout = TimeSpan.FromSeconds(45);
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.8");
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.9");
             return c;
         }
 
@@ -497,6 +498,7 @@ namespace MetroWorkspaceW10M.Services
                 pageToken = GetStr(root, "nextPageToken", string.Empty);
                 if (string.IsNullOrEmpty(pageToken)) break;
             }
+            }
             return list;
         }
 
@@ -627,12 +629,35 @@ namespace MetroWorkspaceW10M.Services
                 ? DateTime.UtcNow.AddYears(10).ToString("yyyy-MM-ddTHH:mm:ssZ")
                 : DateTime.UtcNow.AddDays(daysAhead).ToString("yyyy-MM-ddTHH:mm:ssZ");
 
-            string baseUrl = "https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=250"
+            List<KeyValuePair<string, string>> calList = new List<KeyValuePair<string, string>>();
+            string clJson = await GetJsonAsync("https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=50", acc.AccessToken);
+            if (!string.IsNullOrEmpty(clJson))
+            {
+                JsonObject clRoot = JsonObject.Parse(clJson);
+                if (clRoot.ContainsKey("items") && clRoot["items"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray clArr = clRoot["items"].GetArray();
+                    for (int ci = 0; ci < clArr.Count; ci++)
+                    {
+                        JsonObject co = clArr[ci].GetObject();
+                        string cid = GetStr(co, "id", string.Empty);
+                        string ccol = GetStr(co, "backgroundColor", acc.ColorHex);
+                        if (!string.IsNullOrEmpty(cid)) calList.Add(new KeyValuePair<string, string>(cid, string.IsNullOrEmpty(ccol) ? acc.ColorHex : ccol));
+                    }
+                }
+            }
+            if (calList.Count == 0) calList.Add(new KeyValuePair<string, string>("primary", acc.ColorHex));
+
+            int currentYear = DateTime.Now.Year;
+            for (int ci = 0; ci < calList.Count; ci++)
+            {
+            string calId = calList[ci].Key;
+            string calColor = calList[ci].Value;
+            string baseUrl = "https://www.googleapis.com/calendar/v3/calendars/" + Uri.EscapeDataString(calId) + "/events?singleEvents=true&orderBy=startTime&maxResults=250"
                 + "&timeMin=" + Uri.EscapeDataString(timeMin)
                 + "&timeMax=" + Uri.EscapeDataString(timeMax);
 
             string pageToken = string.Empty;
-            int currentYear = DateTime.Now.Year;
 
             while (true)
             {
@@ -660,7 +685,7 @@ namespace MetroWorkspaceW10M.Services
                             Location = GetStr(ev, "location", string.Empty),
                             Description = GetStr(ev, "description", string.Empty),
                             Source = "Google",
-                            ColorHex = acc.ColorHex
+                            ColorHex = calColor
                         };
 
                         if (ev.ContainsKey("start") && ev["start"].ValueType == JsonValueType.Object)
@@ -915,32 +940,66 @@ namespace MetroWorkspaceW10M.Services
         }
 
         // ==================== GOOGLE DRIVE & DOCS (drive scope) ====================
-        public async Task<List<OneDriveItem>> FetchDriveItemsAsync(AccountConfig acc, string clientId, string clientSecret, string folderId, string searchQuery)
+        public async Task<List<OneDriveItem>> FetchDriveItemsAsync(AccountConfig acc, string clientId, string clientSecret, string folderId, string searchQuery, string filterMode = "ALL")
         {
             List<OneDriveItem> list = new List<OneDriveItem>();
-            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
+            LastError = string.Empty;
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret))
+            {
+                LastError = "Google token expired. Remove & re-add your Google account in Settings.";
+                return list;
+            }
 
             string q;
+            string orderBy = "folder,modifiedTime desc";
             if (!string.IsNullOrWhiteSpace(searchQuery))
             {
                 string safeQ = searchQuery.Trim().Replace("'", "\\'");
                 q = "trashed=false and name contains '" + safeQ + "'";
             }
-            else if (string.IsNullOrWhiteSpace(folderId))
+            else if (!string.IsNullOrWhiteSpace(folderId))
+            {
+                q = "'" + folderId.Replace("'", string.Empty) + "' in parents and trashed=false";
+                orderBy = "folder,name";
+            }
+            else if (filterMode == "ROOT")
             {
                 q = "'root' in parents and trashed=false";
+                orderBy = "folder,name";
+            }
+            else if (filterMode == "DOCS")
+            {
+                q = "mimeType='application/vnd.google-apps.document' and trashed=false";
+                orderBy = "modifiedTime desc";
+            }
+            else if (filterMode == "SHEETS")
+            {
+                q = "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false";
+                orderBy = "modifiedTime desc";
+            }
+            else if (filterMode == "SLIDES")
+            {
+                q = "mimeType='application/vnd.google-apps.presentation' and trashed=false";
+                orderBy = "modifiedTime desc";
+            }
+            else if (filterMode == "SHARED")
+            {
+                q = "sharedWithMe=true and trashed=false";
+                orderBy = "modifiedTime desc";
             }
             else
             {
-                q = "'" + folderId.Replace("'", string.Empty) + "' in parents and trashed=false";
+                q = "trashed=false";
+                orderBy = "modifiedTime desc";
             }
 
             string pageToken = string.Empty;
-            while (true)
+            while (list.Count < 500)
             {
                 if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
 
-                string url = "https://www.googleapis.com/drive/v3/files?pageSize=200&orderBy=folder,name"
+                string url = "https://www.googleapis.com/drive/v3/files?pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true"
+                    + "&orderBy=" + Uri.EscapeDataString(orderBy)
                     + "&fields=" + Uri.EscapeDataString("nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink)")
                     + "&q=" + Uri.EscapeDataString(q);
                 if (!string.IsNullOrEmpty(pageToken)) url += "&pageToken=" + Uri.EscapeDataString(pageToken);
@@ -994,11 +1053,14 @@ namespace MetroWorkspaceW10M.Services
                 if (string.IsNullOrEmpty(pageToken)) break;
             }
 
-            list.Sort(delegate (OneDriveItem a, OneDriveItem b)
+            if (filterMode == "ROOT" || !string.IsNullOrWhiteSpace(folderId))
             {
-                if (a.IsFolder != b.IsFolder) return a.IsFolder ? -1 : 1;
-                return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
-            });
+                list.Sort(delegate (OneDriveItem a, OneDriveItem b)
+                {
+                    if (a.IsFolder != b.IsFolder) return a.IsFolder ? -1 : 1;
+                    return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+                });
+            }
             return list;
         }
 
@@ -1408,13 +1470,19 @@ namespace MetroWorkspaceW10M.Services
 
         private async Task<string> GetJsonAsync(string url, string accessToken)
         {
+            LastError = string.Empty;
             using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Get, url))
             {
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
                 using (HttpResponseMessage resp = await _http.SendAsync(req))
                 {
-                    if (!resp.IsSuccessStatusCode) return string.Empty;
-                    return await resp.Content.ReadAsStringAsync();
+                    string body = await resp.Content.ReadAsStringAsync();
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        LastError = "HTTP " + (int)resp.StatusCode + ": " + TrimErr(body);
+                        return string.Empty;
+                    }
+                    return body;
                 }
             }
         }

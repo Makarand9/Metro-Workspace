@@ -44,7 +44,9 @@ namespace MetroWorkspaceW10M
         private readonly Stack<string> _driveFolderIds = new Stack<string>();
         private readonly Stack<string> _driveFolderNames = new Stack<string>();
         private string _currentDriveFolderId = string.Empty;
-        private string _currentDrivePath = "DRIVE / ROOT";
+        private string _currentDrivePath = "DRIVE / ALL FILES";
+        private string _driveFilterMode = "ALL";
+        private string _lastDriveError = string.Empty;
         private bool _calShowAllTime = false;
         private bool _hideDoneTasks = false;
 
@@ -64,11 +66,12 @@ namespace MetroWorkspaceW10M
             {
                 _storage.Data.Settings.AccentHex = "#00ABA9";
             }
-            Log("[INIT] Metro Workspace v0.0.8.0 (Universal Swipe + Google Drive & Notes + Full 6-Hub Controls) ready.");
+            Log("[INIT] Metro Workspace v0.0.9.0 (All Drive Files/Docs + All Calendars + Live API Diagnostics) ready.");
             ApplyTheme();
             PopulateSettingsUi();
             RebuildAccountFilters();
             RebuildFolderStrip();
+            RebuildDriveFilterStrip();
             RenderAllHubs();
             SetupAutoRefreshTimer();
             await UpdateCacheSizeDisplayAsync();
@@ -316,9 +319,18 @@ namespace MetroWorkspaceW10M
                         }
                         if (string.IsNullOrWhiteSpace(searchQuery))
                         {
-                            List<OneDriveItem> dr = await _google.FetchDriveItemsAsync(acc, s.GoogleClientId, s.GoogleClientSecret, _currentDriveFolderId, string.Empty);
-                            freshDrive.AddRange(dr);
-                            Log("[OK] Google Drive (" + acc.Email + "): " + dr.Count + " items.");
+                            List<OneDriveItem> dr = await _google.FetchDriveItemsAsync(acc, s.GoogleClientId, s.GoogleClientSecret, _currentDriveFolderId, string.Empty, _driveFilterMode);
+                            _lastDriveError = _google.LastError ?? string.Empty;
+                            if (!string.IsNullOrEmpty(_lastDriveError))
+                            {
+                                errors++;
+                                Log("[ERR] Google Drive (" + acc.Email + "): " + _lastDriveError);
+                            }
+                            else
+                            {
+                                freshDrive.AddRange(dr);
+                                Log("[OK] Google Drive (" + acc.Email + "): " + dr.Count + " items.");
+                            }
 
                             List<NoteItem> nt = await _google.FetchGoogleNotesAsync(acc, s.GoogleClientId, s.GoogleClientSecret);
                             freshNotes.AddRange(nt);
@@ -1865,9 +1877,60 @@ namespace MetroWorkspaceW10M
             return _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "MicrosoftGraph");
         }
 
+        private async void DriveSyncBtn_Click(object sender, RoutedEventArgs e)
+        {
+            await RefreshOneDriveFolderAsync();
+        }
+
         private void DriveNewFolderToggleBtn_Click(object sender, RoutedEventArgs e)
         {
             NewFolderForm.Visibility = (NewFolderForm.Visibility == Visibility.Visible) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private static readonly string[,] DriveFilters = new string[,]
+        {
+            { "ALL FILES", "ALL" },
+            { "MY DRIVE", "ROOT" },
+            { "DOCS", "DOCS" },
+            { "SHEETS", "SHEETS" },
+            { "SLIDES", "SLIDES" },
+            { "SHARED", "SHARED" }
+        };
+
+        private void RebuildDriveFilterStrip()
+        {
+            if (DriveFilterStrip == null) return;
+            DriveFilterStrip.Children.Clear();
+            for (int i = 0; i < DriveFilters.GetLength(0); i++)
+            {
+                string label = DriveFilters[i, 0];
+                string mode = DriveFilters[i, 1];
+                bool active = (_driveFilterMode == mode);
+                Button btn = new Button
+                {
+                    Content = label,
+                    FontSize = 11,
+                    FontWeight = active ? FontWeights.Bold : FontWeights.Normal,
+                    Padding = new Thickness(9, 4, 9, 4),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    Background = active ? _palette.AccentBrush : _palette.SurfaceBrush,
+                    Foreground = active ? new SolidColorBrush(Colors.White) : _palette.TextSecondaryBrush,
+                    BorderBrush = _palette.AccentBrush,
+                    BorderThickness = new Thickness(0, 0, 0, 2)
+                };
+                btn.Click += async delegate
+                {
+                    _driveFilterMode = mode;
+                    _driveFolderIds.Clear();
+                    _driveFolderNames.Clear();
+                    _currentDriveFolderId = string.Empty;
+                    _currentDrivePath = "DRIVE / " + label;
+                    DriveSearchBox.Text = string.Empty;
+                    RebuildDriveFilterStrip();
+                    await RefreshOneDriveFolderAsync();
+                };
+                DriveFilterStrip.Children.Add(btn);
+            }
         }
 
         private async void DriveSearchBtn_Click(object sender, RoutedEventArgs e)
@@ -1877,11 +1940,12 @@ namespace MetroWorkspaceW10M
             if (gAcc != null)
             {
                 ShowStatus(string.IsNullOrWhiteSpace(q) ? "Loading Google Drive..." : ("Searching Drive for '" + q + "'..."), true);
-                List<OneDriveItem> items = await _google.FetchDriveItemsAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, _currentDriveFolderId, q);
+                List<OneDriveItem> items = await _google.FetchDriveItemsAsync(gAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, _currentDriveFolderId, q, _driveFilterMode);
+                _lastDriveError = _google.LastError ?? string.Empty;
                 _storage.Data.DriveItems = items;
                 DrivePathText.Text = string.IsNullOrWhiteSpace(q) ? _currentDrivePath : ("SEARCH: " + q.ToUpperInvariant());
                 RenderDriveList();
-                ShowStatus("Found " + items.Count + " Drive items.", false);
+                ShowStatus(string.IsNullOrEmpty(_lastDriveError) ? ("Found " + items.Count + " Drive items.") : _lastDriveError, false);
             }
             else
             {
@@ -1980,16 +2044,18 @@ namespace MetroWorkspaceW10M
         {
             AccountConfig acc = GetPreferredDriveAccount();
             if (acc == null) return;
-            ShowStatus("Loading Drive folder...", true);
+            ShowStatus("Loading Drive...", true);
             List<OneDriveItem> items = acc.Provider == "GoogleOAuth"
-                ? await _google.FetchDriveItemsAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, _currentDriveFolderId, string.Empty)
+                ? await _google.FetchDriveItemsAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, _currentDriveFolderId, string.Empty, _driveFilterMode)
                 : await _msGraph.FetchOneDriveItemsAsync(acc, _storage.Data.Settings.MicrosoftClientId, _currentDriveFolderId);
+            _lastDriveError = acc.Provider == "GoogleOAuth" ? (_google.LastError ?? string.Empty) : string.Empty;
             _storage.Data.DriveItems = items;
+            await _storage.SaveAsync();
             DrivePathText.Text = _currentDrivePath;
             DriveUpBtn.Visibility = _driveFolderIds.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             UpdateLiveTiles();
             RenderDriveList();
-            ShowStatus("Loaded " + items.Count + " Drive items.", false);
+            ShowStatus(string.IsNullOrEmpty(_lastDriveError) ? ("Loaded " + items.Count + " Drive items.") : _lastDriveError, false);
         }
 
         private async Task OpenDriveFolderAsync(OneDriveItem folder)
@@ -2051,16 +2117,40 @@ namespace MetroWorkspaceW10M
                 return;
             }
 
+            if (!string.IsNullOrEmpty(_lastDriveError))
+            {
+                Border errCard = new Border
+                {
+                    Background = _palette.SurfaceBrush,
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(255, 229, 20, 0)),
+                    BorderThickness = new Thickness(3, 0, 0, 0),
+                    Padding = new Thickness(12),
+                    Margin = new Thickness(0, 6, 0, 10)
+                };
+                StackPanel esp = new StackPanel();
+                esp.Children.Add(new TextBlock { Text = "GOOGLE DRIVE PERMISSION / API ERROR", FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromArgb(255, 229, 20, 0)), CharacterSpacing = 80 });
+                esp.Children.Add(new TextBlock { Text = _lastDriveError, FontSize = 12, Foreground = _palette.TextPrimaryBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 6) });
+                esp.Children.Add(new TextBlock { Text = "Fix: 1) Enable 'Google Drive API' in Google Cloud Console. 2) Remove your Google account in Settings and sign in again to grant Drive access.", FontSize = 12, Foreground = _palette.TextSecondaryBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
+                Button reauthBtn = new Button { Content = "OPEN SETTINGS TO RE-AUTHORIZE", Background = _palette.AccentBrush, Foreground = new SolidColorBrush(Colors.White), HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(10, 8, 10, 8) };
+                reauthBtn.Click += delegate { PopulateSettingsUi(); MainPivot.SelectedIndex = 7; };
+                esp.Children.Add(reauthBtn);
+                errCard.Child = esp;
+                DriveListPanel.Children.Add(errCard);
+            }
+
             if (_storage.Data.DriveItems.Count == 0)
             {
-                DriveListPanel.Children.Add(new TextBlock
+                if (string.IsNullOrEmpty(_lastDriveError))
                 {
-                    Text = "This Drive folder is empty. Tap sync or UPLOAD FILE / PHOTO above.",
-                    FontSize = 13,
-                    Foreground = _palette.TextSecondaryBrush,
-                    Margin = new Thickness(2, 16, 2, 0),
-                    TextWrapping = TextWrapping.Wrap
-                });
+                    DriveListPanel.Children.Add(new TextBlock
+                    {
+                        Text = "No files found in this view. Tap sync in the bottom bar or switch tabs above (ALL FILES / MY DRIVE / DOCS / SHARED).",
+                        FontSize = 13,
+                        Foreground = _palette.TextSecondaryBrush,
+                        Margin = new Thickness(2, 16, 2, 0),
+                        TextWrapping = TextWrapping.Wrap
+                    });
+                }
                 return;
             }
 
@@ -2333,7 +2423,7 @@ namespace MetroWorkspaceW10M
                 if (res == null || res.Label != "Delete") return;
             }
             AccountConfig acc = FindAccount(n.AccountId);
-            if (n.Source == "Google Notes")
+            if (n.Source == "Google Drive" || n.Source == "Google Notes")
             {
                 if (acc == null) acc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");
                 if (acc != null) await _google.TrashDriveFileAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, n.Id);
@@ -2416,7 +2506,7 @@ namespace MetroWorkspaceW10M
                 return;
             }
 
-            if (note.Source == "Google Notes")
+            if (note.Source == "Google Drive" || note.Source == "Google Notes")
             {
                 AccountConfig gAcc = FindAccount(note.AccountId);
                 if (gAcc == null) gAcc = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth");

@@ -219,6 +219,29 @@ namespace MetroWorkspaceW10M.Services
                     }
                 }
 
+                if (root.ContainsKey("driveItems") && root["driveItems"].ValueType == JsonValueType.Array)
+                {
+                    JsonArray arr = root["driveItems"].GetArray();
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        JsonObject d = arr[i].GetObject();
+                        loaded.DriveItems.Add(new OneDriveItem
+                        {
+                            Id = GetStr(d, "id", string.Empty),
+                            AccountId = GetStr(d, "accountId", string.Empty),
+                            Name = GetStr(d, "name", string.Empty),
+                            IsFolder = GetBool(d, "isFolder", false),
+                            SizeBytes = GetLong(d, "sizeBytes", 0),
+                            SizeText = GetStr(d, "sizeText", string.Empty),
+                            ModifiedText = GetStr(d, "modifiedText", string.Empty),
+                            ParentId = GetStr(d, "parentId", string.Empty),
+                            WebUrl = GetStr(d, "webUrl", string.Empty),
+                            Provider = GetStr(d, "provider", "GoogleDrive"),
+                            MimeType = GetStr(d, "mimeType", string.Empty)
+                        });
+                    }
+                }
+
                 Data = loaded;
             }
             catch
@@ -408,6 +431,26 @@ namespace MetroWorkspaceW10M.Services
                     noteArr.Add(jo);
                 }
                 root["notes"] = noteArr;
+
+                JsonArray driveArr = new JsonArray();
+                for (int i = 0; i < Data.DriveItems.Count; i++)
+                {
+                    OneDriveItem d = Data.DriveItems[i];
+                    JsonObject o = new JsonObject();
+                    o["id"] = JsonValue.CreateStringValue(d.Id ?? string.Empty);
+                    o["accountId"] = JsonValue.CreateStringValue(d.AccountId ?? string.Empty);
+                    o["name"] = JsonValue.CreateStringValue(d.Name ?? string.Empty);
+                    o["isFolder"] = JsonValue.CreateBooleanValue(d.IsFolder);
+                    o["sizeBytes"] = JsonValue.CreateNumberValue(d.SizeBytes);
+                    o["sizeText"] = JsonValue.CreateStringValue(d.SizeText ?? string.Empty);
+                    o["modifiedText"] = JsonValue.CreateStringValue(d.ModifiedText ?? string.Empty);
+                    o["parentId"] = JsonValue.CreateStringValue(d.ParentId ?? string.Empty);
+                    o["webUrl"] = JsonValue.CreateStringValue(d.WebUrl ?? string.Empty);
+                    o["provider"] = JsonValue.CreateStringValue(d.Provider ?? "GoogleDrive");
+                    o["mimeType"] = JsonValue.CreateStringValue(d.MimeType ?? string.Empty);
+                    driveArr.Add(o);
+                }
+                root["driveItems"] = driveArr;
 
                 StorageFolder folder = ApplicationData.Current.LocalFolder;
                 StorageFile file = await folder.CreateFileAsync(StoreFileName, CreationCollisionOption.ReplaceExisting);

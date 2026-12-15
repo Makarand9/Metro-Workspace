@@ -8,7 +8,7 @@
   <Identity
     Name="MetroWorkspaceW10M"
     Publisher="CN=MetroWorkspaceW10M"
-    Version="0.0.8.0" />
+    Version="0.0.9.0" />
 
   <mp:PhoneIdentity PhoneProductId="d6b14f22-910c-43f8-a82c-2e7b8c5e1290" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
