@@ -243,7 +243,7 @@ namespace MetroWorkspaceW10M.Services
             return results;
         }
 
-        public async Task<string> SendSmtpAsync(AccountConfig acc, string to, string cc, string subject, string body)
+        public async Task<string> SendSmtpAsync(AccountConfig acc, string to, string cc, string bcc, string subject, string body, List<EmailAttachmentItem> attachments)
         {
             if (string.IsNullOrWhiteSpace(acc.OutgoingHost)) return "Outgoing SMTP server is not configured.";
             try
@@ -287,6 +287,7 @@ namespace MetroWorkspaceW10M.Services
                     List<string> allRcpts = new List<string>();
                     AddAddresses(allRcpts, to);
                     AddAddresses(allRcpts, cc);
+                    AddAddresses(allRcpts, bcc);
                     for (int i = 0; i < allRcpts.Count; i++)
                     {
                         await writer.WriteLineAsync("RCPT TO:<" + allRcpts[i] + ">");
@@ -304,9 +305,39 @@ namespace MetroWorkspaceW10M.Services
                     msg.Append("Subject: ").Append(subject).Append("\r\n");
                     msg.Append("Date: ").Append(DateTimeOffset.Now.ToString("r")).Append("\r\n");
                     msg.Append("MIME-Version: 1.0\r\n");
-                    msg.Append("Content-Type: text/plain; charset=UTF-8\r\n");
-                    msg.Append("\r\n");
-                    msg.Append((body ?? string.Empty).Replace("\r\n.", "\r\n.."));
+                    if (attachments == null || attachments.Count == 0)
+                    {
+                        msg.Append("Content-Type: text/plain; charset=UTF-8\r\n");
+                        msg.Append("\r\n");
+                        msg.Append((body ?? string.Empty).Replace("\r\n.", "\r\n.."));
+                    }
+                    else
+                    {
+                        string boundary = "mw_smtp_" + Guid.NewGuid().ToString("N");
+                        msg.Append("Content-Type: multipart/mixed; boundary=\"").Append(boundary).Append("\"\r\n");
+                        msg.Append("\r\n");
+                        msg.Append("--").Append(boundary).Append("\r\n");
+                        msg.Append("Content-Type: text/plain; charset=UTF-8\r\n\r\n");
+                        msg.Append((body ?? string.Empty).Replace("\r\n.", "\r\n..")).Append("\r\n");
+                        for (int ai = 0; ai < attachments.Count; ai++)
+                        {
+                            EmailAttachmentItem att = attachments[ai];
+                            if (att == null || att.InlineData == null || att.InlineData.Length == 0) continue;
+                            string safeFile = (att.FileName ?? "attachment.bin").Replace("\"", string.Empty);
+                            string ct = string.IsNullOrWhiteSpace(att.MimeType) ? "application/octet-stream" : att.MimeType;
+                            msg.Append("--").Append(boundary).Append("\r\n");
+                            msg.Append("Content-Type: ").Append(ct).Append("; name=\"").Append(safeFile).Append("\"\r\n");
+                            msg.Append("Content-Disposition: attachment; filename=\"").Append(safeFile).Append("\"\r\n");
+                            msg.Append("Content-Transfer-Encoding: base64\r\n\r\n");
+                            string b64 = Convert.ToBase64String(att.InlineData);
+                            for (int pos = 0; pos < b64.Length; pos += 76)
+                            {
+                                int len = Math.Min(76, b64.Length - pos);
+                                msg.Append(b64.Substring(pos, len)).Append("\r\n");
+                            }
+                        }
+                        msg.Append("--").Append(boundary).Append("--");
+                    }
                     msg.Append("\r\n.");
 
                     await writer.WriteLineAsync(msg.ToString());

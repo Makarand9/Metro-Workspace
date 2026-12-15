@@ -33,6 +33,7 @@ namespace MetroWorkspaceW10M
         private string _selectedAccountId = "ALL";
         private string _selectedFolder = "INBOX";
         private MailMessageItem _currentMessage;
+        private readonly List<EmailAttachmentItem> _composeAttachments = new List<EmailAttachmentItem>();
         private bool _readerHtmlMode = false;
         private string _pendingMsDeviceCode = string.Empty;
         private DispatcherTimer _autoSyncTimer;
@@ -60,7 +61,7 @@ namespace MetroWorkspaceW10M
             {
                 _storage.Data.Settings.AccentHex = "#00ABA9";
             }
-            Log("[INIT] Metro Workspace v0.0.6.0 (Live Tiles + Lock Screen + Unlimited Sync) ready.");
+            Log("[INIT] Metro Workspace v0.0.7.0 (Attachments + Drafts + Archive + Live Tiles) ready.");
             ApplyTheme();
             PopulateSettingsUi();
             RebuildAccountFilters();
@@ -665,7 +666,22 @@ namespace MetroWorkspaceW10M
             ReaderHtmlToggleBtn.Content = "HTML";
             ReaderHtmlToggleBtn.Visibility = string.IsNullOrWhiteSpace(msg.BodyHtml) ? Visibility.Collapsed : Visibility.Visible;
 
+            RenderReaderAttachments(msg);
             ReaderOverlay.Visibility = Visibility.Visible;
+
+            if (msg.HasAttachments && (msg.Attachments == null || msg.Attachments.Count == 0))
+            {
+                AccountConfig attAcc = FindAccount(msg.AccountId);
+                if (attAcc != null && attAcc.Provider == "MicrosoftGraph")
+                {
+                    List<EmailAttachmentItem> fetched = await _msGraph.FetchAttachmentsAsync(attAcc, _storage.Data.Settings.MicrosoftClientId, msg.Uid);
+                    if (fetched.Count > 0)
+                    {
+                        msg.Attachments = fetched;
+                        if (_currentMessage == msg) RenderReaderAttachments(msg);
+                    }
+                }
+            }
 
             if (!msg.IsRead && _storage.Data.Settings.MarkReadOnOpen)
             {
@@ -678,6 +694,131 @@ namespace MetroWorkspaceW10M
         }
 
         private void ReaderBackBtn_Click(object sender, RoutedEventArgs e) { ReaderOverlay.Visibility = Visibility.Collapsed; }
+
+        private void RenderReaderAttachments(MailMessageItem msg)
+        {
+            ReaderAttachmentsPanel.Children.Clear();
+            if (msg == null || msg.Attachments == null || msg.Attachments.Count == 0)
+            {
+                ReaderAttachmentsBorder.Visibility = Visibility.Collapsed;
+                return;
+            }
+            ReaderAttachmentsBorder.Visibility = Visibility.Visible;
+            for (int i = 0; i < msg.Attachments.Count; i++)
+            {
+                EmailAttachmentItem att = msg.Attachments[i];
+                Grid g = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                string szLabel = att.SizeBytes > 0 ? (" (" + FormatBytesShort(att.SizeBytes) + ")") : string.Empty;
+                TextBlock tb = new TextBlock
+                {
+                    Text = att.FileName + szLabel,
+                    FontSize = 12,
+                    Foreground = _palette.TextPrimaryBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                Grid.SetColumn(tb, 0);
+                g.Children.Add(tb);
+
+                Button openBtn = new Button
+                {
+                    Content = "OPEN",
+                    FontSize = 10,
+                    Background = _palette.AccentBrush,
+                    Foreground = new SolidColorBrush(Colors.White),
+                    Padding = new Thickness(8, 3, 8, 3),
+                    Margin = new Thickness(6, 0, 4, 0)
+                };
+                Button saveBtn = new Button
+                {
+                    Content = "SAVE",
+                    FontSize = 10,
+                    Background = _palette.SurfaceAltBrush,
+                    Foreground = _palette.TextPrimaryBrush,
+                    BorderBrush = _palette.AccentBrush,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(8, 3, 8, 3)
+                };
+
+                MailMessageItem capMsg = msg;
+                EmailAttachmentItem capAtt = att;
+                openBtn.Click += async delegate { await HandleAttachmentActionAsync(capMsg, capAtt, false); };
+                saveBtn.Click += async delegate { await HandleAttachmentActionAsync(capMsg, capAtt, true); };
+
+                Grid.SetColumn(openBtn, 1);
+                Grid.SetColumn(saveBtn, 2);
+                g.Children.Add(openBtn);
+                g.Children.Add(saveBtn);
+                ReaderAttachmentsPanel.Children.Add(g);
+            }
+        }
+
+        private async Task HandleAttachmentActionAsync(MailMessageItem msg, EmailAttachmentItem att, bool savePicker)
+        {
+            if (msg == null || att == null) return;
+            ShowStatus("Downloading " + att.FileName + "...", true);
+            byte[] data = att.InlineData;
+            if (data == null || data.Length == 0)
+            {
+                AccountConfig acc = FindAccount(msg.AccountId);
+                if (acc != null && acc.Provider == "GoogleOAuth")
+                {
+                    data = await _google.DownloadAttachmentAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, msg.Uid, att.AttachmentId);
+                    att.InlineData = data;
+                }
+            }
+            if (data == null || data.Length == 0)
+            {
+                ShowStatus("Could not download attachment " + att.FileName + ".", false);
+                return;
+            }
+
+            try
+            {
+                if (savePicker)
+                {
+                    FileSavePicker picker = new FileSavePicker();
+                    picker.SuggestedStartLocation = PickerLocationId.Downloads;
+                    picker.SuggestedFileName = Path.GetFileNameWithoutExtension(att.FileName);
+                    string ext = Path.GetExtension(att.FileName);
+                    if (string.IsNullOrWhiteSpace(ext)) ext = ".bin";
+                    picker.FileTypeChoices.Add("Attachment (" + ext + ")", new List<string> { ext });
+                    StorageFile target = await picker.PickSaveFileAsync();
+                    if (target != null)
+                    {
+                        await FileIO.WriteBytesAsync(target, data);
+                        ShowStatus("Saved " + target.Name + ".", false);
+                    }
+                    else
+                    {
+                        ShowStatus("Save cancelled.", false);
+                    }
+                }
+                else
+                {
+                    string safeName = string.IsNullOrWhiteSpace(att.FileName) ? "attachment.bin" : att.FileName;
+                    StorageFile tmp = await ApplicationData.Current.TemporaryFolder.CreateFileAsync(safeName, CreationCollisionOption.ReplaceExisting);
+                    await FileIO.WriteBytesAsync(tmp, data);
+                    await Launcher.LaunchFileAsync(tmp);
+                    ShowStatus("Opened " + safeName + ".", false);
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Attachment error: " + ex.Message, false);
+            }
+        }
+
+        private static string FormatBytesShort(long bytes)
+        {
+            if (bytes < 1024) return bytes + " B";
+            if (bytes < 1024 * 1024) return (bytes / 1024.0).ToString("F1") + " KB";
+            return (bytes / (1024.0 * 1024.0)).ToString("F1") + " MB";
+        }
 
         private void ReaderHtmlToggleBtn_Click(object sender, RoutedEventArgs e)
         {
@@ -721,6 +862,27 @@ namespace MetroWorkspaceW10M
             UpdateLiveTiles();
             RenderMailList();
             ShowStatus(_currentMessage.IsRead ? "Marked as read." : "Marked as unread.", false);
+        }
+
+        private async void ReaderArchiveBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentMessage == null) return;
+            AccountConfig acc = FindAccount(_currentMessage.AccountId);
+            bool ok = false;
+            if (acc != null)
+            {
+                if (acc.Provider == "GoogleOAuth")
+                    ok = await _google.ArchiveMessageAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, _currentMessage.Uid);
+                else if (acc.Provider == "MicrosoftGraph")
+                    ok = await _msGraph.ArchiveMessageAsync(acc, _storage.Data.Settings.MicrosoftClientId, _currentMessage.Uid);
+            }
+            _storage.Data.Messages.Remove(_currentMessage);
+            _currentMessage = null;
+            ReaderOverlay.Visibility = Visibility.Collapsed;
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            RenderMailList();
+            ShowStatus(ok ? "Message archived." : "Removed from Inbox view.", false);
         }
 
         private async void ReaderDeleteBtn_Click(object sender, RoutedEventArgs e)
@@ -803,17 +965,157 @@ namespace MetroWorkspaceW10M
                 AccountConfig a = _storage.Data.Accounts[i];
                 ComposeFromCombo.Items.Add(new ComboBoxItem { Content = a.Email + " (" + a.Provider + ")", Tag = a.Id });
             }
-            if (ComposeFromCombo.Items.Count > 0) ComposeFromCombo.SelectedIndex = 0;
+            int pickIdx = 0;
+            if (_currentMessage != null && !string.IsNullOrEmpty(_currentMessage.AccountId))
+            {
+                for (int i = 0; i < _storage.Data.Accounts.Count; i++)
+                {
+                    if (_storage.Data.Accounts[i].Id == _currentMessage.AccountId) { pickIdx = i; break; }
+                }
+            }
+            if (ComposeFromCombo.Items.Count > 0) ComposeFromCombo.SelectedIndex = pickIdx;
+
+            _composeAttachments.Clear();
+            RenderComposeAttachments();
 
             ComposeToBox.Text = to ?? string.Empty;
             ComposeCcBox.Text = cc ?? string.Empty;
+            ComposeBccBox.Text = string.Empty;
             ComposeSubjectBox.Text = subject ?? string.Empty;
             string sig = _storage.Data.Settings.DefaultSignature;
             ComposeBodyBox.Text = (bodyPrefix ?? string.Empty) + (string.IsNullOrWhiteSpace(sig) ? string.Empty : ("\n\n" + sig));
             ComposeOverlay.Visibility = Visibility.Visible;
         }
 
-        private void ComposeCancelBtn_Click(object sender, RoutedEventArgs e) { ComposeOverlay.Visibility = Visibility.Collapsed; }
+        private void ComposeCancelBtn_Click(object sender, RoutedEventArgs e)
+        {
+            _composeAttachments.Clear();
+            RenderComposeAttachments();
+            ComposeOverlay.Visibility = Visibility.Collapsed;
+        }
+
+        private async void ComposeAttachBtn_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                FileOpenPicker picker = new FileOpenPicker();
+                picker.ViewMode = PickerViewMode.List;
+                picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
+                picker.FileTypeFilter.Add("*");
+                StorageFile file = await picker.PickSingleFileAsync();
+                if (file == null) return;
+
+                IBuffer buf = await FileIO.ReadBufferAsync(file);
+                byte[] bytes = buf.ToArray();
+                if (bytes == null || bytes.Length == 0)
+                {
+                    ShowStatus("Selected file is empty.", false);
+                    return;
+                }
+                if (bytes.Length > 20 * 1024 * 1024)
+                {
+                    ShowStatus("Attachment exceeds 20 MB limit.", false);
+                    return;
+                }
+
+                _composeAttachments.Add(new EmailAttachmentItem
+                {
+                    FileName = file.Name,
+                    MimeType = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType,
+                    SizeBytes = bytes.Length,
+                    InlineData = bytes
+                });
+                RenderComposeAttachments();
+                ShowStatus("Attached " + file.Name + " (" + FormatBytesShort(bytes.Length) + ").", false);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Attach failed: " + ex.Message, false);
+            }
+        }
+
+        private void RenderComposeAttachments()
+        {
+            ComposeAttachmentsPanel.Children.Clear();
+            for (int i = 0; i < _composeAttachments.Count; i++)
+            {
+                EmailAttachmentItem att = _composeAttachments[i];
+                Border b = new Border
+                {
+                    Background = _palette.SurfaceAltBrush,
+                    BorderBrush = _palette.AccentBrush,
+                    BorderThickness = new Thickness(2, 0, 0, 0),
+                    Padding = new Thickness(8, 5, 6, 5),
+                    Margin = new Thickness(0, 0, 0, 4)
+                };
+                Grid g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                TextBlock tb = new TextBlock
+                {
+                    Text = att.FileName + " (" + FormatBytesShort(att.SizeBytes) + ")",
+                    FontSize = 12,
+                    Foreground = _palette.TextPrimaryBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                Grid.SetColumn(tb, 0);
+                g.Children.Add(tb);
+
+                Button rem = new Button
+                {
+                    Content = "REMOVE",
+                    FontSize = 10,
+                    Background = new SolidColorBrush(Color.FromArgb(255, 229, 20, 0)),
+                    Foreground = new SolidColorBrush(Colors.White),
+                    Padding = new Thickness(6, 3, 6, 3),
+                    Margin = new Thickness(6, 0, 0, 0)
+                };
+                EmailAttachmentItem captured = att;
+                rem.Click += delegate
+                {
+                    _composeAttachments.Remove(captured);
+                    RenderComposeAttachments();
+                };
+                Grid.SetColumn(rem, 1);
+                g.Children.Add(rem);
+
+                b.Child = g;
+                ComposeAttachmentsPanel.Children.Add(b);
+            }
+        }
+
+        private async void ComposeDraftBtn_Click(object sender, RoutedEventArgs e)
+        {
+            ComboBoxItem sel = ComposeFromCombo.SelectedItem as ComboBoxItem;
+            if (sel == null) return;
+            AccountConfig acc = FindAccount(sel.Tag as string);
+            if (acc == null) return;
+
+            ShowStatus("Saving draft...", true);
+            string err = string.Empty;
+            if (acc.Provider == "GoogleOAuth")
+                err = await _google.SaveDraftAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, ComposeToBox.Text.Trim(), ComposeCcBox.Text.Trim(), ComposeBccBox.Text.Trim(), ComposeSubjectBox.Text.Trim(), ComposeBodyBox.Text, _composeAttachments);
+            else if (acc.Provider == "MicrosoftGraph")
+                err = await _msGraph.SaveDraftAsync(acc, _storage.Data.Settings.MicrosoftClientId, ComposeToBox.Text.Trim(), ComposeCcBox.Text.Trim(), ComposeBccBox.Text.Trim(), ComposeSubjectBox.Text.Trim(), ComposeBodyBox.Text, _composeAttachments);
+            else
+                err = "Cloud draft saving is supported for Gmail and Outlook accounts.";
+
+            if (string.IsNullOrEmpty(err))
+            {
+                _composeAttachments.Clear();
+                RenderComposeAttachments();
+                ComposeOverlay.Visibility = Visibility.Collapsed;
+                Log("[DRAFT] Saved draft (" + ComposeSubjectBox.Text.Trim() + ")");
+                ShowStatus("Draft saved to server.", false);
+            }
+            else
+            {
+                Log("[ERR] Draft failed: " + err);
+                ShowStatus(err, false);
+            }
+        }
 
         private async void ComposeSendBtn_Click(object sender, RoutedEventArgs e)
         {
@@ -830,14 +1132,16 @@ namespace MetroWorkspaceW10M
             ShowStatus("Sending mail via " + acc.Provider + "...", true);
             string err = string.Empty;
             if (acc.Provider == "GoogleOAuth")
-                err = await _google.SendMessageAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, ComposeToBox.Text.Trim(), ComposeCcBox.Text.Trim(), ComposeSubjectBox.Text.Trim(), ComposeBodyBox.Text);
+                err = await _google.SendMessageAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, ComposeToBox.Text.Trim(), ComposeCcBox.Text.Trim(), ComposeBccBox.Text.Trim(), ComposeSubjectBox.Text.Trim(), ComposeBodyBox.Text, _composeAttachments);
             else if (acc.Provider == "MicrosoftGraph")
-                err = await _msGraph.SendMessageAsync(acc, _storage.Data.Settings.MicrosoftClientId, ComposeToBox.Text.Trim(), ComposeCcBox.Text.Trim(), ComposeSubjectBox.Text.Trim(), ComposeBodyBox.Text);
+                err = await _msGraph.SendMessageAsync(acc, _storage.Data.Settings.MicrosoftClientId, ComposeToBox.Text.Trim(), ComposeCcBox.Text.Trim(), ComposeBccBox.Text.Trim(), ComposeSubjectBox.Text.Trim(), ComposeBodyBox.Text, _composeAttachments);
             else
-                err = await _imap.SendSmtpAsync(acc, ComposeToBox.Text.Trim(), ComposeCcBox.Text.Trim(), ComposeSubjectBox.Text.Trim(), ComposeBodyBox.Text);
+                err = await _imap.SendSmtpAsync(acc, ComposeToBox.Text.Trim(), ComposeCcBox.Text.Trim(), ComposeBccBox.Text.Trim(), ComposeSubjectBox.Text.Trim(), ComposeBodyBox.Text, _composeAttachments);
 
             if (string.IsNullOrEmpty(err))
             {
+                _composeAttachments.Clear();
+                RenderComposeAttachments();
                 ComposeOverlay.Visibility = Visibility.Collapsed;
                 Log("[SENT] To " + ComposeToBox.Text.Trim());
                 ShowStatus("Email sent successfully.", false);
@@ -1040,6 +1344,7 @@ namespace MetroWorkspaceW10M
                 Grid g = new Grid();
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(60) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
                 Border dateTile = new Border
                 {
@@ -1064,6 +1369,41 @@ namespace MetroWorkspaceW10M
                     sp.Children.Add(new TextBlock { Text = ev.Location, FontSize = 12, Foreground = _palette.TextSecondaryBrush, Margin = new Thickness(0, 2, 0, 0) });
                 Grid.SetColumn(sp, 1);
                 g.Children.Add(sp);
+
+                Button delEvBtn = new Button
+                {
+                    Content = "DEL",
+                    FontSize = 10,
+                    Background = _palette.SurfaceAltBrush,
+                    Foreground = new SolidColorBrush(Color.FromArgb(255, 229, 20, 0)),
+                    Padding = new Thickness(6, 4, 6, 4),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(6, 0, 0, 0)
+                };
+                CalendarEventItem capEv = ev;
+                delEvBtn.Click += async delegate
+                {
+                    if (_storage.Data.Settings.ConfirmBeforeDelete)
+                    {
+                        MessageDialog dlg = new MessageDialog("Delete event '" + capEv.Title + "'?", "Delete Event");
+                        dlg.Commands.Add(new UICommand("Delete"));
+                        dlg.Commands.Add(new UICommand("Cancel"));
+                        IUICommand res = await dlg.ShowAsync();
+                        if (res == null || res.Label != "Delete") return;
+                    }
+                    AccountConfig evAcc = FindAccount(capEv.AccountId);
+                    if (evAcc != null && evAcc.Provider == "GoogleOAuth")
+                        await _google.DeleteCalendarEventAsync(evAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, capEv.Id);
+                    else if (evAcc != null && evAcc.Provider == "MicrosoftGraph")
+                        await _msGraph.DeleteCalendarEventAsync(evAcc, _storage.Data.Settings.MicrosoftClientId, capEv.Id);
+                    _storage.Data.Events.Remove(capEv);
+                    await _storage.SaveAsync();
+                    UpdateLiveTiles();
+                    RenderCalendarList();
+                    ShowStatus("Event deleted.", false);
+                };
+                Grid.SetColumn(delEvBtn, 2);
+                g.Children.Add(delEvBtn);
 
                 row.Child = g;
                 CalendarListPanel.Children.Add(row);
@@ -1137,6 +1477,9 @@ namespace MetroWorkspaceW10M
                     BorderThickness = new Thickness(0, 0, 0, 1),
                     Padding = new Thickness(0, 8, 0, 8)
                 };
+                Grid tGrid = new Grid();
+                tGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                tGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 StackPanel sp = new StackPanel();
                 CheckBox cb = new CheckBox
                 {
@@ -1171,7 +1514,36 @@ namespace MetroWorkspaceW10M
                     Foreground = _palette.TextSecondaryBrush,
                     Margin = new Thickness(32, -2, 0, 0)
                 });
-                row.Child = sp;
+                Grid.SetColumn(sp, 0);
+                tGrid.Children.Add(sp);
+
+                Button delTkBtn = new Button
+                {
+                    Content = "DEL",
+                    FontSize = 10,
+                    Background = _palette.SurfaceAltBrush,
+                    Foreground = new SolidColorBrush(Color.FromArgb(255, 229, 20, 0)),
+                    Padding = new Thickness(6, 4, 6, 4),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(6, 0, 0, 0)
+                };
+                delTkBtn.Click += async delegate
+                {
+                    AccountConfig tkAcc = FindAccount(captured.AccountId);
+                    if (tkAcc != null && tkAcc.Provider == "GoogleOAuth")
+                        await _google.DeleteTaskAsync(tkAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, captured);
+                    else if (tkAcc != null && tkAcc.Provider == "MicrosoftGraph")
+                        await _msGraph.DeleteTodoTaskAsync(tkAcc, _storage.Data.Settings.MicrosoftClientId, captured);
+                    _storage.Data.Tasks.Remove(captured);
+                    await _storage.SaveAsync();
+                    UpdateLiveTiles();
+                    RenderTasksList();
+                    ShowStatus("Task deleted.", false);
+                };
+                Grid.SetColumn(delTkBtn, 1);
+                tGrid.Children.Add(delTkBtn);
+
+                row.Child = tGrid;
                 TasksListPanel.Children.Add(row);
             }
         }

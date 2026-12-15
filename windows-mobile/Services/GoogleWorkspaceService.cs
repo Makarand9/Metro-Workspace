@@ -28,7 +28,7 @@ namespace MetroWorkspaceW10M.Services
         {
             HttpClient c = new HttpClient();
             c.Timeout = TimeSpan.FromSeconds(45);
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.5");
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.7");
             return c;
         }
 
@@ -244,23 +244,66 @@ namespace MetroWorkspaceW10M.Services
             return list;
         }
 
-        public async Task<string> SendMessageAsync(AccountConfig acc, string clientId, string clientSecret, string to, string cc, string subject, string body)
+        private static string BuildMimeRawBase64Url(string from, string to, string cc, string bcc, string subject, string body, List<EmailAttachmentItem> attachments)
+        {
+            StringBuilder mime = new StringBuilder();
+            mime.Append("From: ").Append(from).Append("\r\n");
+            if (!string.IsNullOrWhiteSpace(to)) mime.Append("To: ").Append(to).Append("\r\n");
+            if (!string.IsNullOrWhiteSpace(cc)) mime.Append("Cc: ").Append(cc).Append("\r\n");
+            if (!string.IsNullOrWhiteSpace(bcc)) mime.Append("Bcc: ").Append(bcc).Append("\r\n");
+            mime.Append("Subject: ").Append(subject ?? string.Empty).Append("\r\n");
+            mime.Append("MIME-Version: 1.0\r\n");
+
+            if (attachments == null || attachments.Count == 0)
+            {
+                mime.Append("Content-Type: text/plain; charset=\"UTF-8\"\r\n");
+                mime.Append("\r\n");
+                mime.Append(body ?? string.Empty);
+            }
+            else
+            {
+                string boundary = "mw_bound_" + Guid.NewGuid().ToString("N");
+                mime.Append("Content-Type: multipart/mixed; boundary=\"").Append(boundary).Append("\"\r\n");
+                mime.Append("\r\n");
+
+                mime.Append("--").Append(boundary).Append("\r\n");
+                mime.Append("Content-Type: text/plain; charset=\"UTF-8\"\r\n");
+                mime.Append("Content-Transfer-Encoding: 8bit\r\n");
+                mime.Append("\r\n");
+                mime.Append(body ?? string.Empty).Append("\r\n");
+
+                for (int i = 0; i < attachments.Count; i++)
+                {
+                    EmailAttachmentItem att = attachments[i];
+                    if (att == null || att.InlineData == null || att.InlineData.Length == 0) continue;
+                    string safeFile = (att.FileName ?? "attachment.bin").Replace("\"", string.Empty);
+                    string ct = string.IsNullOrWhiteSpace(att.MimeType) ? "application/octet-stream" : att.MimeType;
+
+                    mime.Append("--").Append(boundary).Append("\r\n");
+                    mime.Append("Content-Type: ").Append(ct).Append("; name=\"").Append(safeFile).Append("\"\r\n");
+                    mime.Append("Content-Disposition: attachment; filename=\"").Append(safeFile).Append("\"\r\n");
+                    mime.Append("Content-Transfer-Encoding: base64\r\n");
+                    mime.Append("\r\n");
+
+                    string b64 = Convert.ToBase64String(att.InlineData);
+                    for (int pos = 0; pos < b64.Length; pos += 76)
+                    {
+                        int len = Math.Min(76, b64.Length - pos);
+                        mime.Append(b64.Substring(pos, len)).Append("\r\n");
+                    }
+                }
+                mime.Append("--").Append(boundary).Append("--\r\n");
+            }
+
+            return Convert.ToBase64String(Encoding.UTF8.GetBytes(mime.ToString()))
+                .Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        }
+
+        public async Task<string> SendMessageAsync(AccountConfig acc, string clientId, string clientSecret, string to, string cc, string bcc, string subject, string body, List<EmailAttachmentItem> attachments)
         {
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired. Re-authenticate in Accounts.";
 
-            StringBuilder mime = new StringBuilder();
-            mime.Append("From: ").Append(acc.Email).Append("\r\n");
-            mime.Append("To: ").Append(to).Append("\r\n");
-            if (!string.IsNullOrWhiteSpace(cc)) mime.Append("Cc: ").Append(cc).Append("\r\n");
-            mime.Append("Subject: ").Append(subject).Append("\r\n");
-            mime.Append("MIME-Version: 1.0\r\n");
-            mime.Append("Content-Type: text/plain; charset=\"UTF-8\"\r\n");
-            mime.Append("\r\n");
-            mime.Append(body ?? string.Empty);
-
-            string rawBase64Url = Convert.ToBase64String(Encoding.UTF8.GetBytes(mime.ToString()))
-                .Replace('+', '-').Replace('/', '_').TrimEnd('=');
-
+            string rawBase64Url = BuildMimeRawBase64Url(acc.Email, to, cc, bcc, subject, body, attachments);
             JsonObject payload = new JsonObject();
             payload["raw"] = JsonValue.CreateStringValue(rawBase64Url);
 
@@ -274,6 +317,72 @@ namespace MetroWorkspaceW10M.Services
                     string err = await resp.Content.ReadAsStringAsync();
                     return "Gmail send failed (" + (int)resp.StatusCode + "): " + TrimErr(err);
                 }
+            }
+        }
+
+        public async Task<string> SaveDraftAsync(AccountConfig acc, string clientId, string clientSecret, string to, string cc, string bcc, string subject, string body, List<EmailAttachmentItem> attachments)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired. Re-authenticate in Accounts.";
+
+            string rawBase64Url = BuildMimeRawBase64Url(acc.Email, to, cc, bcc, subject, body, attachments);
+            JsonObject msgObj = new JsonObject();
+            msgObj["raw"] = JsonValue.CreateStringValue(rawBase64Url);
+            JsonObject payload = new JsonObject();
+            payload["message"] = msgObj;
+
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://gmail.googleapis.com/gmail/v1/users/me/drafts"))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    if (resp.IsSuccessStatusCode) return string.Empty;
+                    string err = await resp.Content.ReadAsStringAsync();
+                    return "Gmail draft failed (" + (int)resp.StatusCode + "): " + TrimErr(err);
+                }
+            }
+        }
+
+        public async Task<bool> ArchiveMessageAsync(AccountConfig acc, string clientId, string clientSecret, string msgId)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return false;
+            JsonArray removeLabels = new JsonArray();
+            removeLabels.Add(JsonValue.CreateStringValue("INBOX"));
+            JsonObject payload = new JsonObject();
+            payload["removeLabelIds"] = removeLabels;
+
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://gmail.googleapis.com/gmail/v1/users/me/messages/" + Uri.EscapeDataString(msgId) + "/modify"))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    return resp.IsSuccessStatusCode;
+                }
+            }
+        }
+
+        public async Task<byte[]> DownloadAttachmentAsync(AccountConfig acc, string clientId, string clientSecret, string msgId, string attachmentId)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return null;
+            try
+            {
+                string url = "https://gmail.googleapis.com/gmail/v1/users/me/messages/" + Uri.EscapeDataString(msgId)
+                    + "/attachments/" + Uri.EscapeDataString(attachmentId);
+                string json = await GetJsonAsync(url, acc.AccessToken);
+                if (string.IsNullOrEmpty(json)) return null;
+                JsonObject jo = JsonObject.Parse(json);
+                string data = GetStr(jo, "data", string.Empty);
+                if (string.IsNullOrEmpty(data)) return null;
+                string s = data.Replace('-', '+').Replace('_', '/');
+                int mod = s.Length % 4;
+                if (mod == 2) s += "==";
+                else if (mod == 3) s += "=";
+                return Convert.FromBase64String(s);
+            }
+            catch
+            {
+                return null;
             }
         }
 
@@ -536,6 +645,19 @@ namespace MetroWorkspaceW10M.Services
             return list;
         }
 
+        public async Task<bool> DeleteCalendarEventAsync(AccountConfig acc, string clientId, string clientSecret, string eventId)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return false;
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Delete, "https://www.googleapis.com/calendar/v3/calendars/primary/events/" + Uri.EscapeDataString(eventId)))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    return resp.IsSuccessStatusCode;
+                }
+            }
+        }
+
         public async Task<string> CreateCalendarEventAsync(AccountConfig acc, string clientId, string clientSecret, string title, DateTime startLocal, int durationMinutes, string location)
         {
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return "Google token expired.";
@@ -675,6 +797,20 @@ namespace MetroWorkspaceW10M.Services
             }
         }
 
+        public async Task<bool> DeleteTaskAsync(AccountConfig acc, string clientId, string clientSecret, TaskItem task)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return false;
+            string listId = string.IsNullOrEmpty(task.ListId) ? "@default" : task.ListId;
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Delete, "https://tasks.googleapis.com/tasks/v1/lists/" + Uri.EscapeDataString(listId) + "/tasks/" + Uri.EscapeDataString(task.Id)))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    return resp.IsSuccessStatusCode;
+                }
+            }
+        }
+
         public async Task<bool> ToggleTaskCompleteAsync(AccountConfig acc, string clientId, string clientSecret, TaskItem task)
         {
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return false;
@@ -750,24 +886,37 @@ namespace MetroWorkspaceW10M.Services
 
                 string plain = string.Empty;
                 string html = string.Empty;
-                bool hasAtt = false;
-                ExtractGmailParts(payload, ref plain, ref html, ref hasAtt);
+                List<EmailAttachmentItem> atts = new List<EmailAttachmentItem>();
+                ExtractGmailParts(payload, ref plain, ref html, atts);
                 msg.BodyText = !string.IsNullOrEmpty(plain) ? plain : msg.Snippet;
                 msg.BodyHtml = html;
-                msg.HasAttachments = hasAtt;
+                msg.Attachments = atts;
+                msg.HasAttachments = (atts.Count > 0);
             }
             return msg;
         }
 
-        private static void ExtractGmailParts(JsonObject part, ref string plain, ref string html, ref bool hasAtt)
+        private static void ExtractGmailParts(JsonObject part, ref string plain, ref string html, List<EmailAttachmentItem> attachments)
         {
             string mimeType = GetStr(part, "mimeType", string.Empty);
             string filename = GetStr(part, "filename", string.Empty);
-            if (!string.IsNullOrEmpty(filename)) hasAtt = true;
 
             if (part.ContainsKey("body") && part["body"].ValueType == JsonValueType.Object)
             {
                 JsonObject bodyObj = part["body"].GetObject();
+                string attId = GetStr(bodyObj, "attachmentId", string.Empty);
+                int attSize = GetInt(bodyObj, "size", 0);
+                if (!string.IsNullOrEmpty(filename) && !string.IsNullOrEmpty(attId))
+                {
+                    attachments.Add(new EmailAttachmentItem
+                    {
+                        AttachmentId = attId,
+                        FileName = filename,
+                        MimeType = string.IsNullOrEmpty(mimeType) ? "application/octet-stream" : mimeType,
+                        SizeBytes = attSize
+                    });
+                }
+
                 string data = GetStr(bodyObj, "data", string.Empty);
                 if (!string.IsNullOrEmpty(data))
                 {
@@ -790,7 +939,7 @@ namespace MetroWorkspaceW10M.Services
                 {
                     if (parts[i].ValueType == JsonValueType.Object)
                     {
-                        ExtractGmailParts(parts[i].GetObject(), ref plain, ref html, ref hasAtt);
+                        ExtractGmailParts(parts[i].GetObject(), ref plain, ref html, attachments);
                     }
                 }
             }

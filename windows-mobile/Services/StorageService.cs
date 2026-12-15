@@ -99,7 +99,7 @@ namespace MetroWorkspaceW10M.Services
                     for (int i = 0; i < arr.Count; i++)
                     {
                         JsonObject m = arr[i].GetObject();
-                        loaded.Messages.Add(new MailMessageItem
+                        MailMessageItem msgItem = new MailMessageItem
                         {
                             Uid = GetStr(m, "uid", string.Empty),
                             AccountId = GetStr(m, "accountId", string.Empty),
@@ -118,7 +118,23 @@ namespace MetroWorkspaceW10M.Services
                             IsRead = GetBool(m, "isRead", false),
                             IsStarred = GetBool(m, "isStarred", false),
                             HasAttachments = GetBool(m, "hasAttachments", false)
-                        });
+                        };
+                        if (m.ContainsKey("attachments") && m["attachments"].ValueType == JsonValueType.Array)
+                        {
+                            JsonArray attArr = m["attachments"].GetArray();
+                            for (int ai = 0; ai < attArr.Count; ai++)
+                            {
+                                JsonObject ao = attArr[ai].GetObject();
+                                msgItem.Attachments.Add(new EmailAttachmentItem
+                                {
+                                    AttachmentId = GetStr(ao, "attachmentId", string.Empty),
+                                    FileName = GetStr(ao, "fileName", "attachment.bin"),
+                                    MimeType = GetStr(ao, "mimeType", "application/octet-stream"),
+                                    SizeBytes = GetLong(ao, "sizeBytes", 0)
+                                });
+                            }
+                        }
+                        loaded.Messages.Add(msgItem);
                     }
                 }
 
@@ -299,6 +315,21 @@ namespace MetroWorkspaceW10M.Services
                     jo["isRead"] = JsonValue.CreateBooleanValue(m.IsRead);
                     jo["isStarred"] = JsonValue.CreateBooleanValue(m.IsStarred);
                     jo["hasAttachments"] = JsonValue.CreateBooleanValue(m.HasAttachments);
+                    if (m.Attachments != null && m.Attachments.Count > 0)
+                    {
+                        JsonArray attArr = new JsonArray();
+                        for (int ai = 0; ai < m.Attachments.Count; ai++)
+                        {
+                            EmailAttachmentItem at = m.Attachments[ai];
+                            JsonObject ao = new JsonObject();
+                            ao["attachmentId"] = JsonValue.CreateStringValue(at.AttachmentId ?? string.Empty);
+                            ao["fileName"] = JsonValue.CreateStringValue(at.FileName ?? "attachment.bin");
+                            ao["mimeType"] = JsonValue.CreateStringValue(at.MimeType ?? "application/octet-stream");
+                            ao["sizeBytes"] = JsonValue.CreateNumberValue(at.SizeBytes);
+                            attArr.Add(ao);
+                        }
+                        jo["attachments"] = attArr;
+                    }
                     msgArr.Add(jo);
                 }
                 root["messages"] = msgArr;

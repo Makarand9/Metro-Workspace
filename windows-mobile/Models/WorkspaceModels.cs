@@ -69,6 +69,24 @@ namespace MetroWorkspaceW10M.Models
         }
     }
 
+    public class EmailAttachmentItem
+    {
+        public string AttachmentId { get; set; }
+        public string FileName { get; set; }
+        public string MimeType { get; set; }
+        public long SizeBytes { get; set; }
+        public byte[] InlineData { get; set; }
+
+        public EmailAttachmentItem()
+        {
+            AttachmentId = string.Empty;
+            FileName = "attachment.bin";
+            MimeType = "application/octet-stream";
+            SizeBytes = 0;
+            InlineData = null;
+        }
+    }
+
     public class MailMessageItem
     {
         public string Uid { get; set; }
@@ -88,6 +106,7 @@ namespace MetroWorkspaceW10M.Models
         public bool IsRead { get; set; }
         public bool IsStarred { get; set; }
         public bool HasAttachments { get; set; }
+        public List<EmailAttachmentItem> Attachments { get; set; }
 
         public MailMessageItem()
         {
@@ -108,6 +127,7 @@ namespace MetroWorkspaceW10M.Models
             IsRead = false;
             IsStarred = false;
             HasAttachments = false;
+            Attachments = new List<EmailAttachmentItem>();
         }
     }
 

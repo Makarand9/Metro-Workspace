@@ -40,7 +40,7 @@ namespace MetroWorkspaceW10M.Services
         {
             HttpClient c = new HttpClient();
             c.Timeout = TimeSpan.FromSeconds(45);
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.5");
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.7");
             return c;
         }
 
@@ -287,11 +287,8 @@ namespace MetroWorkspaceW10M.Services
             return list;
         }
 
-        public async Task<string> SendMessageAsync(AccountConfig acc, string clientId, string to, string cc, string subject, string body)
+        private static JsonObject BuildGraphMessageObject(string to, string cc, string bcc, string subject, string body, List<EmailAttachmentItem> attachments)
         {
-            if (!await EnsureValidTokenAsync(acc, clientId)) return "Outlook token expired. Re-authenticate in Accounts.";
-
-            JsonObject root = new JsonObject();
             JsonObject msg = new JsonObject();
             msg["subject"] = JsonValue.CreateStringValue(subject ?? string.Empty);
 
@@ -300,10 +297,35 @@ namespace MetroWorkspaceW10M.Services
             bodyObj["content"] = JsonValue.CreateStringValue(body ?? string.Empty);
             msg["body"] = bodyObj;
 
-            msg["toRecipients"] = BuildRecipientsArray(to);
+            if (!string.IsNullOrWhiteSpace(to)) msg["toRecipients"] = BuildRecipientsArray(to);
             if (!string.IsNullOrWhiteSpace(cc)) msg["ccRecipients"] = BuildRecipientsArray(cc);
+            if (!string.IsNullOrWhiteSpace(bcc)) msg["bccRecipients"] = BuildRecipientsArray(bcc);
 
-            root["message"] = msg;
+            if (attachments != null && attachments.Count > 0)
+            {
+                JsonArray attArr = new JsonArray();
+                for (int i = 0; i < attachments.Count; i++)
+                {
+                    EmailAttachmentItem att = attachments[i];
+                    if (att == null || att.InlineData == null || att.InlineData.Length == 0) continue;
+                    JsonObject ao = new JsonObject();
+                    ao["@odata.type"] = JsonValue.CreateStringValue("#microsoft.graph.fileAttachment");
+                    ao["name"] = JsonValue.CreateStringValue(att.FileName ?? "attachment.bin");
+                    ao["contentType"] = JsonValue.CreateStringValue(string.IsNullOrWhiteSpace(att.MimeType) ? "application/octet-stream" : att.MimeType);
+                    ao["contentBytes"] = JsonValue.CreateStringValue(Convert.ToBase64String(att.InlineData));
+                    attArr.Add(ao);
+                }
+                if (attArr.Count > 0) msg["attachments"] = attArr;
+            }
+            return msg;
+        }
+
+        public async Task<string> SendMessageAsync(AccountConfig acc, string clientId, string to, string cc, string bcc, string subject, string body, List<EmailAttachmentItem> attachments)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId)) return "Outlook token expired. Re-authenticate in Accounts.";
+
+            JsonObject root = new JsonObject();
+            root["message"] = BuildGraphMessageObject(to, cc, bcc, subject, body, attachments);
             root["saveToSentItems"] = JsonValue.CreateBooleanValue(true);
 
             using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://graph.microsoft.com/v1.0/me/sendMail"))
@@ -317,6 +339,75 @@ namespace MetroWorkspaceW10M.Services
                     return "Outlook send failed (" + (int)resp.StatusCode + "): " + TrimErr(err);
                 }
             }
+        }
+
+        public async Task<string> SaveDraftAsync(AccountConfig acc, string clientId, string to, string cc, string bcc, string subject, string body, List<EmailAttachmentItem> attachments)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId)) return "Outlook token expired. Re-authenticate in Accounts.";
+
+            JsonObject msg = BuildGraphMessageObject(to, cc, bcc, subject, body, attachments);
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://graph.microsoft.com/v1.0/me/messages"))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                req.Content = new StringContent(msg.Stringify(), Encoding.UTF8, "application/json");
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    if (resp.IsSuccessStatusCode) return string.Empty;
+                    string err = await resp.Content.ReadAsStringAsync();
+                    return "Outlook draft failed (" + (int)resp.StatusCode + "): " + TrimErr(err);
+                }
+            }
+        }
+
+        public async Task<bool> ArchiveMessageAsync(AccountConfig acc, string clientId, string msgId)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId)) return false;
+            JsonObject payload = new JsonObject();
+            payload["destinationId"] = JsonValue.CreateStringValue("archive");
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, "https://graph.microsoft.com/v1.0/me/messages/" + Uri.EscapeDataString(msgId) + "/move"))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                req.Content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    return resp.IsSuccessStatusCode;
+                }
+            }
+        }
+
+        public async Task<List<EmailAttachmentItem>> FetchAttachmentsAsync(AccountConfig acc, string clientId, string msgId)
+        {
+            List<EmailAttachmentItem> list = new List<EmailAttachmentItem>();
+            if (!await EnsureValidTokenAsync(acc, clientId)) return list;
+            try
+            {
+                string url = "https://graph.microsoft.com/v1.0/me/messages/" + Uri.EscapeDataString(msgId) + "/attachments";
+                string json = await GetJsonAsync(url, acc.AccessToken);
+                if (string.IsNullOrEmpty(json)) return list;
+                JsonObject root = JsonObject.Parse(json);
+                if (!root.ContainsKey("value") || root["value"].ValueType != JsonValueType.Array) return list;
+                JsonArray arr = root["value"].GetArray();
+                for (int i = 0; i < arr.Count; i++)
+                {
+                    JsonObject ao = arr[i].GetObject();
+                    string cb = GetStr(ao, "contentBytes", string.Empty);
+                    byte[] raw = null;
+                    if (!string.IsNullOrEmpty(cb))
+                    {
+                        try { raw = Convert.FromBase64String(cb); } catch { }
+                    }
+                    list.Add(new EmailAttachmentItem
+                    {
+                        AttachmentId = GetStr(ao, "id", string.Empty),
+                        FileName = GetStr(ao, "name", "attachment.bin"),
+                        MimeType = GetStr(ao, "contentType", "application/octet-stream"),
+                        SizeBytes = GetLong(ao, "size", raw != null ? raw.Length : 0),
+                        InlineData = raw
+                    });
+                }
+            }
+            catch { }
+            return list;
         }
 
         public async Task<bool> UpdateMessageFlagsAsync(AccountConfig acc, string clientId, string msgId, bool? isRead, bool? isStarred)
@@ -472,6 +563,19 @@ namespace MetroWorkspaceW10M.Services
                 nextUrl = GetStr(root, "@odata.nextLink", string.Empty);
             }
             return list;
+        }
+
+        public async Task<bool> DeleteCalendarEventAsync(AccountConfig acc, string clientId, string eventId)
+        {
+            if (!await EnsureValidTokenAsync(acc, clientId)) return false;
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Delete, "https://graph.microsoft.com/v1.0/me/events/" + Uri.EscapeDataString(eventId)))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    return resp.IsSuccessStatusCode;
+                }
+            }
         }
 
         public async Task<string> CreateCalendarEventAsync(AccountConfig acc, string clientId, string title, DateTime startLocal, int durationMinutes, string location)
@@ -644,6 +748,22 @@ namespace MetroWorkspaceW10M.Services
             catch (Exception ex)
             {
                 return "Microsoft To Do error: " + ex.Message;
+            }
+        }
+
+        public async Task<bool> DeleteTodoTaskAsync(AccountConfig acc, string clientId, TaskItem task)
+        {
+            if (task == null || string.IsNullOrEmpty(task.ListId) || string.IsNullOrEmpty(task.Id)) return false;
+            if (!await EnsureValidTokenAsync(acc, clientId)) return false;
+            string url = "https://graph.microsoft.com/v1.0/me/todo/lists/" + Uri.EscapeDataString(task.ListId)
+                + "/tasks/" + Uri.EscapeDataString(task.Id);
+            using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Delete, url))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", acc.AccessToken);
+                using (HttpResponseMessage resp = await _http.SendAsync(req))
+                {
+                    return resp.IsSuccessStatusCode;
+                }
             }
         }
 
