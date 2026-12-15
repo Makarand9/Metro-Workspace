@@ -600,7 +600,7 @@ namespace MetroWorkspaceW10M.Services
             long ms;
             if (long.TryParse(internalDate, out ms))
             {
-                DateTimeOffset dto = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+                DateTimeOffset dto = new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero).AddMilliseconds(ms);
                 msg.DateUtcTicks = dto.UtcTicks;
                 msg.DateText = FormatShortDate(dto.ToLocalTime());
             }
