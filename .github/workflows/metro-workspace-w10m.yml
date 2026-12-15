@@ -1,0 +1,67 @@
+name: Metro Workspace Windows 10 Mobile ARM
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'windows-mobile/**'
+      - 'MetroWorkspace_W10M_*.zip'
+      - 'metroworkspace_w10m_*.zip'
+      - '.github/workflows/metro-workspace-w10m.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-w10m:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack Metro Workspace W10M package if present
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path . -Filter "*MetroWorkspace_W10M_*.zip" | Select-Object -First 1
+          if (-not $zip) {
+            $zip = Get-ChildItem -Path . -Filter "*metroworkspace_w10m_*.zip" | Select-Object -First 1
+          }
+          if ($zip) {
+            Expand-Archive -Path $zip.FullName -DestinationPath . -Force
+            Remove-Item $zip.FullName -Force
+            git add -A
+            $env:GIT_AUTHOR_NAME="Metro Workspace Bot"
+            $env:GIT_AUTHOR_EMAIL="bot@metroworkspace.local"
+            $env:GIT_COMMITTER_NAME="Metro Workspace Bot"
+            $env:GIT_COMMITTER_EMAIL="bot@metroworkspace.local"
+            git commit -m "Unpack Metro Workspace W10M source"
+            git push
+          }
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Generate self-signed test certificate
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=MetroWorkspaceW10M" -KeyUsage DigitalSignature -FriendlyName "MetroWorkspaceW10M" -CertStoreLocation "Cert:\CurrentUser\My" -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3","2.5.29.19={text}")
+          $pwd = ConvertTo-SecureString -String "metroworkspace123" -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath "windows-mobile\MetroWorkspace_Key.pfx" -Password $pwd
+          Export-Certificate -Cert $cert -FilePath "windows-mobile\MetroWorkspace_Cert.cer"
+
+      - name: Restore NuGet packages
+        run: msbuild windows-mobile\MetroWorkspaceW10M.csproj /t:Restore /p:Configuration=Release /p:Platform=ARM
+
+      - name: Build ARM .appx package
+        run: msbuild windows-mobile\MetroWorkspaceW10M.csproj /p:Configuration=Release /p:Platform=ARM /p:AppxBundle=Never /p:UapAppxPackageBuildMode=SideloadOnly /p:PackageCertificateKeyFile=MetroWorkspace_Key.pfx /p:PackageCertificatePassword=metroworkspace123
+
+      - name: Publish W10M ARM .appx to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: w10m-arm
+          name: Metro Workspace Windows 10 Mobile (1511+ ARM)
+          body: Native Windows 10 Mobile ARM .appx and signing .cer for Lumia (1511+).
+          files: |
+            windows-mobile/AppPackages/*/MetroWorkspaceW10M_*_ARM.appx
+            windows-mobile/AppPackages/*/Dependencies/arm/*.appx
+            windows-mobile/MetroWorkspace_Cert.cer
