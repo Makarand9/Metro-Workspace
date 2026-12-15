@@ -286,8 +286,8 @@ namespace MetroWorkspaceW10M.Models
             GoogleClientId = string.Empty;
             GoogleClientSecret = string.Empty;
             MicrosoftClientId = string.Empty;
-            DefaultSyncDays = 0;
-            DefaultMaxMessages = 0;
+            DefaultSyncDays = 90;
+            DefaultMaxMessages = 50;
             AutoRefreshMinutes = 15;
             AutoLoadRemoteImages = true;
             ShowSnippets = true;

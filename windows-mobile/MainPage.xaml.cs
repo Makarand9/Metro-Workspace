@@ -11,6 +11,7 @@ using Windows.Foundation;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.Storage.Streams;
+using Windows.Networking.Connectivity;
 using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
@@ -49,6 +50,21 @@ namespace MetroWorkspaceW10M
         private string _lastDriveError = string.Empty;
         private bool _calShowAllTime = false;
         private bool _hideDoneTasks = false;
+        private bool _isSyncing = false;
+        private bool _isInitialized = false;
+        private bool _isPopulatingSettings = false;
+        private bool _dirtyMail = true;
+        private bool _dirtyPeople = true;
+        private bool _dirtyCal = true;
+        private bool _dirtyTasks = true;
+        private bool _dirtyDrive = true;
+        private bool _dirtyNotes = true;
+        private int _mailRenderLimit = 50;
+        private int _peopleRenderLimit = 60;
+        private int _calRenderLimit = 60;
+        private int _tasksRenderLimit = 60;
+        private int _driveRenderLimit = 50;
+        private int _notesRenderLimit = 50;
 
         private static readonly string[] Folders = new string[] { "INBOX", "SENT", "STARRED", "DRAFTS", "TRASH", "ALL" };
 
@@ -61,12 +77,14 @@ namespace MetroWorkspaceW10M
 
         private async void MainPage_Loaded(object sender, RoutedEventArgs e)
         {
+            if (_isInitialized) return;
+            _isInitialized = true;
             await _storage.LoadAsync();
             if (string.IsNullOrWhiteSpace(_storage.Data.Settings.AccentHex) || _storage.Data.Settings.AccentHex == "#0078D7")
             {
                 _storage.Data.Settings.AccentHex = "#00ABA9";
             }
-            Log("[INIT] Metro Workspace v0.0.9.0 (All Drive Files/Docs + All Calendars + Live API Diagnostics) ready.");
+            Log("[INIT] Metro Workspace v0.0.10.0 (Zero-Wipe Atomic Storage + Lazy UI + Parallel Hub Sync) ready.");
             ApplyTheme();
             PopulateSettingsUi();
             RebuildAccountFilters();
@@ -78,7 +96,14 @@ namespace MetroWorkspaceW10M
 
             if (_storage.Data.Accounts.Count > 0)
             {
-                await SyncAllAsync(false);
+                if (IsInternetAvailable())
+                {
+                    await SyncAllAsync(false);
+                }
+                else
+                {
+                    ShowStatus("Offline — showing cached workspace data.", false);
+                }
             }
         }
 
@@ -232,7 +257,15 @@ namespace MetroWorkspaceW10M
 
         private void MainPivot_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (MainPivot.SelectedIndex == 7)
+            if (_palette == null) return;
+            int idx = MainPivot.SelectedIndex;
+            if (idx == 1 && _dirtyMail) { _dirtyMail = false; RenderMailList(); }
+            else if (idx == 2 && _dirtyPeople) { _dirtyPeople = false; RenderPeopleList(); }
+            else if (idx == 3 && _dirtyCal) { _dirtyCal = false; RenderCalendarList(); }
+            else if (idx == 4 && _dirtyTasks) { _dirtyTasks = false; RenderTasksList(); }
+            else if (idx == 5 && _dirtyDrive) { _dirtyDrive = false; RenderDriveList(); }
+            else if (idx == 6 && _dirtyNotes) { _dirtyNotes = false; RenderNotesList(); }
+            else if (idx == 7)
             {
                 PopulateSettingsUi();
             }
@@ -257,9 +290,218 @@ namespace MetroWorkspaceW10M
             await SyncAllAsync(true);
         }
 
+        private async void MailSyncBtn_Click(object sender, RoutedEventArgs e)
+        {
+            await SyncSingleHubAsync("MAIL", MailSearchBox.Text);
+        }
+
+        private async void PeopleSyncBtn_Click(object sender, RoutedEventArgs e)
+        {
+            await SyncSingleHubAsync("PEOPLE");
+        }
+
+        private async void CalSyncBtn_Click(object sender, RoutedEventArgs e)
+        {
+            await SyncSingleHubAsync("CALENDAR");
+        }
+
+        private async void TasksSyncBtn_Click(object sender, RoutedEventArgs e)
+        {
+            await SyncSingleHubAsync("TASKS");
+        }
+
+        private async void NotesSyncBtn_Click(object sender, RoutedEventArgs e)
+        {
+            await SyncSingleHubAsync("NOTES");
+        }
+
         private async void MailSearchGoBtn_Click(object sender, RoutedEventArgs e)
         {
-            await SyncAllAsync(true, MailSearchBox.Text);
+            await SyncSingleHubAsync("MAIL", MailSearchBox.Text);
+        }
+
+        private async Task SyncSingleHubAsync(string hub, string searchQuery = "")
+        {
+            if (_storage.Data.Accounts.Count == 0)
+            {
+                ShowStatus("No accounts linked yet. Tap ACCOUNT at bottom right or swipe to settings.", false);
+                return;
+            }
+            if (!IsInternetAvailable())
+            {
+                ShowStatus("Offline — showing cached " + hub.ToLowerInvariant() + " data.", false);
+                return;
+            }
+            if (_isSyncing)
+            {
+                ShowStatus("Sync already in progress...", true);
+                return;
+            }
+            _isSyncing = true;
+            try
+            {
+                ShowStatus("Syncing " + hub + "...", true);
+                WorkspaceSettings s = _storage.Data.Settings;
+                int maxM = s.DefaultMaxMessages <= 0 ? 50 : s.DefaultMaxMessages;
+                int errors = 0;
+
+                if (hub == "MAIL")
+                {
+                    List<MailMessageItem> freshMsgs = new List<MailMessageItem>();
+                    for (int i = 0; i < _storage.Data.Accounts.Count; i++)
+                    {
+                        AccountConfig acc = _storage.Data.Accounts[i];
+                        if (!acc.Enabled || !acc.SyncEmail) continue;
+                        try
+                        {
+                            if (acc.Provider == "GoogleOAuth")
+                                freshMsgs.AddRange(await _google.FetchMessagesAsync(acc, s.GoogleClientId, s.GoogleClientSecret, _selectedFolder, searchQuery, maxM));
+                            else if (acc.Provider == "MicrosoftGraph")
+                                freshMsgs.AddRange(await _msGraph.FetchMessagesAsync(acc, s.MicrosoftClientId, _selectedFolder, searchQuery, maxM));
+                            else
+                                freshMsgs.AddRange(await _imap.FetchMessagesAsync(acc, _selectedFolder, maxM));
+                        }
+                        catch (Exception ex) { errors++; Log("[ERR] Mail (" + acc.Email + "): " + ex.Message); }
+                    }
+                    if (freshMsgs.Count > 0 || !string.IsNullOrWhiteSpace(searchQuery))
+                    {
+                        freshMsgs.Sort(delegate (MailMessageItem a, MailMessageItem b) { return b.DateUtcTicks.CompareTo(a.DateUtcTicks); });
+                        _storage.Data.Messages = freshMsgs;
+                    }
+                    _mailRenderLimit = 50;
+                    await _storage.SaveAsync();
+                    UpdateLiveTiles();
+                    _dirtyMail = false;
+                    RenderMailList();
+                    ShowStatus(errors > 0 ? ("Mail sync finished with " + errors + " error(s).") : ("Synced " + _storage.Data.Messages.Count + " emails."), false);
+                }
+                else if (hub == "PEOPLE")
+                {
+                    List<ContactItem> fresh = new List<ContactItem>();
+                    for (int i = 0; i < _storage.Data.Accounts.Count; i++)
+                    {
+                        AccountConfig acc = _storage.Data.Accounts[i];
+                        if (!acc.Enabled || !acc.SyncContacts) continue;
+                        try
+                        {
+                            if (acc.Provider == "GoogleOAuth")
+                                fresh.AddRange(await _google.FetchContactsAsync(acc, s.GoogleClientId, s.GoogleClientSecret));
+                            else if (acc.Provider == "MicrosoftGraph")
+                                fresh.AddRange(await _msGraph.FetchContactsAsync(acc, s.MicrosoftClientId));
+                        }
+                        catch (Exception ex) { errors++; Log("[ERR] People (" + acc.Email + "): " + ex.Message); }
+                    }
+                    if (fresh.Count > 0)
+                    {
+                        fresh.Sort(delegate (ContactItem a, ContactItem b) { return string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase); });
+                        _storage.Data.Contacts = fresh;
+                    }
+                    _peopleRenderLimit = 60;
+                    await _storage.SaveAsync();
+                    UpdateLiveTiles();
+                    _dirtyPeople = false;
+                    RenderPeopleList();
+                    ShowStatus(errors > 0 ? ("People sync finished with " + errors + " error(s).") : ("Synced " + _storage.Data.Contacts.Count + " contacts."), false);
+                }
+                else if (hub == "CALENDAR")
+                {
+                    List<CalendarEventItem> fresh = new List<CalendarEventItem>();
+                    for (int i = 0; i < _storage.Data.Accounts.Count; i++)
+                    {
+                        AccountConfig acc = _storage.Data.Accounts[i];
+                        if (!acc.Enabled || !acc.SyncCalendar) continue;
+                        try
+                        {
+                            if (acc.Provider == "GoogleOAuth")
+                                fresh.AddRange(await _google.FetchCalendarEventsAsync(acc, s.GoogleClientId, s.GoogleClientSecret, s.DefaultSyncDays));
+                            else if (acc.Provider == "MicrosoftGraph")
+                                fresh.AddRange(await _msGraph.FetchCalendarEventsAsync(acc, s.MicrosoftClientId, s.DefaultSyncDays));
+                        }
+                        catch (Exception ex) { errors++; Log("[ERR] Calendar (" + acc.Email + "): " + ex.Message); }
+                    }
+                    if (fresh.Count > 0)
+                    {
+                        fresh.Sort(delegate (CalendarEventItem a, CalendarEventItem b) { return a.StartUtcTicks.CompareTo(b.StartUtcTicks); });
+                        _storage.Data.Events = fresh;
+                    }
+                    _calRenderLimit = 60;
+                    await _storage.SaveAsync();
+                    UpdateLiveTiles();
+                    _dirtyCal = false;
+                    RenderCalendarList();
+                    ShowStatus(errors > 0 ? ("Calendar sync finished with " + errors + " error(s).") : ("Synced " + _storage.Data.Events.Count + " events."), false);
+                }
+                else if (hub == "TASKS")
+                {
+                    List<TaskItem> fresh = new List<TaskItem>();
+                    for (int i = 0; i < _storage.Data.Accounts.Count; i++)
+                    {
+                        AccountConfig acc = _storage.Data.Accounts[i];
+                        if (!acc.Enabled || !acc.SyncTasks) continue;
+                        try
+                        {
+                            if (acc.Provider == "GoogleOAuth")
+                                fresh.AddRange(await _google.FetchTasksAsync(acc, s.GoogleClientId, s.GoogleClientSecret));
+                            else if (acc.Provider == "MicrosoftGraph")
+                                fresh.AddRange(await _msGraph.FetchTodoTasksAsync(acc, s.MicrosoftClientId));
+                        }
+                        catch (Exception ex) { errors++; Log("[ERR] Tasks (" + acc.Email + "): " + ex.Message); }
+                    }
+                    if (fresh.Count > 0) _storage.Data.Tasks = fresh;
+                    _tasksRenderLimit = 60;
+                    await _storage.SaveAsync();
+                    UpdateLiveTiles();
+                    _dirtyTasks = false;
+                    RenderTasksList();
+                    ShowStatus(errors > 0 ? ("Tasks sync finished with " + errors + " error(s).") : ("Synced " + _storage.Data.Tasks.Count + " tasks."), false);
+                }
+                else if (hub == "NOTES")
+                {
+                    List<NoteItem> fresh = new List<NoteItem>();
+                    for (int i = 0; i < _storage.Data.Accounts.Count; i++)
+                    {
+                        AccountConfig acc = _storage.Data.Accounts[i];
+                        if (!acc.Enabled) continue;
+                        try
+                        {
+                            if (acc.Provider == "GoogleOAuth")
+                                fresh.AddRange(await _google.FetchGoogleNotesAsync(acc, s.GoogleClientId, s.GoogleClientSecret));
+                            else if (acc.Provider == "MicrosoftGraph")
+                                fresh.AddRange(await _msGraph.FetchOneNotePagesAsync(acc, s.MicrosoftClientId));
+                        }
+                        catch (Exception ex) { errors++; Log("[ERR] Notes (" + acc.Email + "): " + ex.Message); }
+                    }
+                    if (fresh.Count > 0)
+                    {
+                        List<NoteItem> localNotes = _storage.Data.Notes.Where(n => n.Source == "Local").ToList();
+                        fresh.AddRange(localNotes);
+                        _storage.Data.Notes = fresh;
+                    }
+                    _notesRenderLimit = 50;
+                    await _storage.SaveAsync();
+                    UpdateLiveTiles();
+                    _dirtyNotes = false;
+                    RenderNotesList();
+                    ShowStatus(errors > 0 ? ("Notes sync finished with " + errors + " error(s).") : ("Synced " + _storage.Data.Notes.Count + " notes."), false);
+                }
+                await UpdateCacheSizeDisplayAsync();
+            }
+            finally
+            {
+                _isSyncing = false;
+            }
+        }
+
+        private static bool IsInternetAvailable()
+        {
+            try
+            {
+                ConnectionProfile profile = NetworkInformation.GetInternetConnectionProfile();
+                if (profile == null) return false;
+                NetworkConnectivityLevel lvl = profile.GetNetworkConnectivityLevel();
+                return lvl == NetworkConnectivityLevel.InternetAccess || lvl == NetworkConnectivityLevel.ConstrainedInternetAccess;
+            }
+            catch { return true; }
         }
 
         private async Task SyncAllAsync(bool userTriggered, string searchQuery = "")
@@ -269,7 +511,19 @@ namespace MetroWorkspaceW10M
                 if (userTriggered) ShowStatus("No accounts linked yet. Tap ACCOUNT at bottom right or swipe to settings.", false);
                 return;
             }
-
+            if (!IsInternetAvailable())
+            {
+                ShowStatus("Offline — showing cached data.", false);
+                return;
+            }
+            if (_isSyncing)
+            {
+                if (userTriggered) ShowStatus("Sync already in progress...", true);
+                return;
+            }
+            _isSyncing = true;
+            try
+            {
             ShowStatus("Syncing Metro Workspace...", true);
             Log("[SYNC] Starting sync (" + _storage.Data.Accounts.Count + " accounts, folder=" + _selectedFolder + ").");
 
@@ -293,33 +547,44 @@ namespace MetroWorkspaceW10M
                 {
                     if (acc.Provider == "GoogleOAuth")
                     {
-                        if (acc.SyncEmail)
+                        bool tokenOk = await _google.EnsureValidTokenAsync(acc, s.GoogleClientId, s.GoogleClientSecret);
+                        if (!tokenOk)
                         {
-                            List<MailMessageItem> m = await _google.FetchMessagesAsync(acc, s.GoogleClientId, s.GoogleClientSecret, _selectedFolder, searchQuery, maxM);
-                            freshMsgs.AddRange(m);
-                            Log("[OK] Gmail (" + acc.Email + "): " + m.Count + " messages.");
+                            errors++;
+                            Log("[ERR] Google OAuth token refresh failed for " + acc.Email);
+                            continue;
                         }
-                        if (acc.SyncContacts && string.IsNullOrWhiteSpace(searchQuery))
+                        await _storage.SaveAccountsOnlyAsync();
+
+                        Task<List<MailMessageItem>> tMail = acc.SyncEmail
+                            ? Task.Run(async () => { try { return await _google.FetchMessagesAsync(acc, s.GoogleClientId, s.GoogleClientSecret, _selectedFolder, searchQuery, maxM); } catch { return new List<MailMessageItem>(); } })
+                            : Task.FromResult(new List<MailMessageItem>());
+
+                        bool fullSync = string.IsNullOrWhiteSpace(searchQuery);
+                        Task<List<ContactItem>> tCon = (acc.SyncContacts && fullSync)
+                            ? Task.Run(async () => { try { return await _google.FetchContactsAsync(acc, s.GoogleClientId, s.GoogleClientSecret); } catch { return new List<ContactItem>(); } })
+                            : Task.FromResult(new List<ContactItem>());
+                        Task<List<CalendarEventItem>> tCal = (acc.SyncCalendar && fullSync)
+                            ? Task.Run(async () => { try { return await _google.FetchCalendarEventsAsync(acc, s.GoogleClientId, s.GoogleClientSecret, s.DefaultSyncDays); } catch { return new List<CalendarEventItem>(); } })
+                            : Task.FromResult(new List<CalendarEventItem>());
+                        Task<List<TaskItem>> tTask = (acc.SyncTasks && fullSync)
+                            ? Task.Run(async () => { try { return await _google.FetchTasksAsync(acc, s.GoogleClientId, s.GoogleClientSecret); } catch { return new List<TaskItem>(); } })
+                            : Task.FromResult(new List<TaskItem>());
+                        Task<List<OneDriveItem>> tDrive = fullSync
+                            ? Task.Run(async () => { try { return await _google.FetchDriveItemsAsync(acc, s.GoogleClientId, s.GoogleClientSecret, _currentDriveFolderId, string.Empty, _driveFilterMode); } catch { return new List<OneDriveItem>(); } })
+                            : Task.FromResult(new List<OneDriveItem>());
+                        Task<List<NoteItem>> tNotes = fullSync
+                            ? Task.Run(async () => { try { return await _google.FetchGoogleNotesAsync(acc, s.GoogleClientId, s.GoogleClientSecret); } catch { return new List<NoteItem>(); } })
+                            : Task.FromResult(new List<NoteItem>());
+
+                        await Task.WhenAll(tMail, tCon, tCal, tTask, tDrive, tNotes);
+
+                        if (acc.SyncEmail) { freshMsgs.AddRange(tMail.Result); Log("[OK] Gmail (" + acc.Email + "): " + tMail.Result.Count + " messages."); }
+                        if (acc.SyncContacts && fullSync) { freshContacts.AddRange(tCon.Result); Log("[OK] People (" + acc.Email + "): " + tCon.Result.Count + " contacts."); }
+                        if (acc.SyncCalendar && fullSync) { freshEvents.AddRange(tCal.Result); Log("[OK] Calendar (" + acc.Email + "): " + tCal.Result.Count + " events."); }
+                        if (acc.SyncTasks && fullSync) { freshTasks.AddRange(tTask.Result); Log("[OK] Google Tasks (" + acc.Email + "): " + tTask.Result.Count + " tasks."); }
+                        if (fullSync)
                         {
-                            List<ContactItem> c = await _google.FetchContactsAsync(acc, s.GoogleClientId, s.GoogleClientSecret);
-                            freshContacts.AddRange(c);
-                            Log("[OK] People (" + acc.Email + "): " + c.Count + " contacts.");
-                        }
-                        if (acc.SyncCalendar && string.IsNullOrWhiteSpace(searchQuery))
-                        {
-                            List<CalendarEventItem> ev = await _google.FetchCalendarEventsAsync(acc, s.GoogleClientId, s.GoogleClientSecret, s.DefaultSyncDays);
-                            freshEvents.AddRange(ev);
-                            Log("[OK] Calendar (" + acc.Email + "): " + ev.Count + " events.");
-                        }
-                        if (acc.SyncTasks && string.IsNullOrWhiteSpace(searchQuery))
-                        {
-                            List<TaskItem> tk = await _google.FetchTasksAsync(acc, s.GoogleClientId, s.GoogleClientSecret);
-                            freshTasks.AddRange(tk);
-                            Log("[OK] Google Tasks (" + acc.Email + "): " + tk.Count + " tasks.");
-                        }
-                        if (string.IsNullOrWhiteSpace(searchQuery))
-                        {
-                            List<OneDriveItem> dr = await _google.FetchDriveItemsAsync(acc, s.GoogleClientId, s.GoogleClientSecret, _currentDriveFolderId, string.Empty, _driveFilterMode);
                             _lastDriveError = _google.LastError ?? string.Empty;
                             if (!string.IsNullOrEmpty(_lastDriveError))
                             {
@@ -328,13 +593,11 @@ namespace MetroWorkspaceW10M
                             }
                             else
                             {
-                                freshDrive.AddRange(dr);
-                                Log("[OK] Google Drive (" + acc.Email + "): " + dr.Count + " items.");
+                                freshDrive.AddRange(tDrive.Result);
+                                Log("[OK] Google Drive (" + acc.Email + "): " + tDrive.Result.Count + " items.");
                             }
-
-                            List<NoteItem> nt = await _google.FetchGoogleNotesAsync(acc, s.GoogleClientId, s.GoogleClientSecret);
-                            freshNotes.AddRange(nt);
-                            Log("[OK] Google Notes (" + acc.Email + "): " + nt.Count + " notes.");
+                            freshNotes.AddRange(tNotes.Result);
+                            Log("[OK] Google Notes (" + acc.Email + "): " + tNotes.Result.Count + " notes.");
                         }
                     }
                     else if (acc.Provider == "MicrosoftGraph")
@@ -459,18 +722,30 @@ namespace MetroWorkspaceW10M
 
             if (errors > 0) ShowStatus("Sync finished with " + errors + " error(s). Check Settings console.", false);
             else ShowStatus("Synced " + _storage.Data.Messages.Count + " mails, " + _storage.Data.Contacts.Count + " people, " + _storage.Data.Events.Count + " events, " + _storage.Data.DriveItems.Count + " files.", false);
+            }
+            finally
+            {
+                _isSyncing = false;
+            }
         }
 
         private void RenderAllHubs()
         {
             UpdateLiveTiles();
-            RenderMailList();
-            RenderPeopleList();
-            RenderCalendarList();
-            RenderTasksList();
-            RenderDriveList();
-            RenderNotesList();
-            RenderSettingsAccountsList();
+            _dirtyMail = true;
+            _dirtyPeople = true;
+            _dirtyCal = true;
+            _dirtyTasks = true;
+            _dirtyDrive = true;
+            _dirtyNotes = true;
+            int idx = MainPivot != null ? MainPivot.SelectedIndex : 0;
+            if (idx == 1) { _dirtyMail = false; RenderMailList(); }
+            else if (idx == 2) { _dirtyPeople = false; RenderPeopleList(); }
+            else if (idx == 3) { _dirtyCal = false; RenderCalendarList(); }
+            else if (idx == 4) { _dirtyTasks = false; RenderTasksList(); }
+            else if (idx == 5) { _dirtyDrive = false; RenderDriveList(); }
+            else if (idx == 6) { _dirtyNotes = false; RenderNotesList(); }
+            else if (idx == 7) { RenderSettingsAccountsList(); }
         }
 
         private void UpdateLiveTiles()
@@ -559,7 +834,7 @@ namespace MetroWorkspaceW10M
                 {
                     _selectedFolder = f;
                     RebuildFolderStrip();
-                    await SyncAllAsync(true);
+                    await SyncSingleHubAsync("MAIL");
                 };
                 FolderStrip.Children.Add(btn);
             }
@@ -624,7 +899,8 @@ namespace MetroWorkspaceW10M
             bool compact = _storage.Data.Settings.CompactList;
             bool showSnippets = _storage.Data.Settings.ShowSnippets;
 
-            for (int i = 0; i < filtered.Count; i++)
+            int renderCount = Math.Min(filtered.Count, _mailRenderLimit);
+            for (int i = 0; i < renderCount; i++)
             {
                 MailMessageItem msg = filtered[i];
                 Color accColor = ThemeService.ParseHex(msg.AccountColor, _palette.AccentColor);
@@ -729,6 +1005,27 @@ namespace MetroWorkspaceW10M
                     async delegate { await ToggleMailReadItemAsync(captured); }
                 );
                 MailListPanel.Children.Add(rowBorder);
+            }
+
+            if (filtered.Count > renderCount)
+            {
+                Button moreBtn = new Button
+                {
+                    Content = "SHOW MORE (" + (filtered.Count - renderCount) + " MORE)",
+                    Background = _palette.SurfaceBrush,
+                    Foreground = _palette.AccentBrush,
+                    BorderBrush = _palette.BorderBrush,
+                    BorderThickness = new Thickness(1),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Margin = new Thickness(0, 8, 0, 12),
+                    Padding = new Thickness(10, 10, 10, 10)
+                };
+                moreBtn.Click += delegate
+                {
+                    _mailRenderLimit += 60;
+                    RenderMailList();
+                };
+                MailListPanel.Children.Add(moreBtn);
             }
         }
 
@@ -1405,7 +1702,8 @@ namespace MetroWorkspaceW10M
                 return;
             }
 
-            for (int i = 0; i < list.Count; i++)
+            int pCount = Math.Min(list.Count, _peopleRenderLimit);
+            for (int i = 0; i < pCount; i++)
             {
                 ContactItem c = list[i];
                 Border row = new Border
@@ -1489,6 +1787,12 @@ namespace MetroWorkspaceW10M
                     }
                 );
                 PeopleListPanel.Children.Add(row);
+            }
+            if (list.Count > pCount)
+            {
+                Button moreP = new Button { Content = "SHOW MORE (" + (list.Count - pCount) + " MORE)", Background = _palette.SurfaceBrush, Foreground = _palette.AccentBrush, BorderBrush = _palette.BorderBrush, BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 8, 0, 12), Padding = new Thickness(10) };
+                moreP.Click += delegate { _peopleRenderLimit += 60; RenderPeopleList(); };
+                PeopleListPanel.Children.Add(moreP);
             }
         }
 
@@ -1618,7 +1922,8 @@ namespace MetroWorkspaceW10M
                 return;
             }
 
-            for (int i = 0; i < list.Count; i++)
+            int cCount = Math.Min(list.Count, _calRenderLimit);
+            for (int i = 0; i < cCount; i++)
             {
                 CalendarEventItem ev = list[i];
                 Color c = ThemeService.ParseHex(ev.ColorHex, _palette.AccentColor);
@@ -1683,6 +1988,12 @@ namespace MetroWorkspaceW10M
                     delegate { CopyTextToClipboard(copyEvText, "Event details copied to clipboard."); }
                 );
                 CalendarListPanel.Children.Add(row);
+            }
+            if (list.Count > cCount)
+            {
+                Button moreC = new Button { Content = "SHOW MORE (" + (list.Count - cCount) + " MORE)", Background = _palette.SurfaceBrush, Foreground = _palette.AccentBrush, BorderBrush = _palette.BorderBrush, BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 8, 0, 12), Padding = new Thickness(10) };
+                moreC.Click += delegate { _calRenderLimit += 60; RenderCalendarList(); };
+                CalendarListPanel.Children.Add(moreC);
             }
         }
 
@@ -1790,7 +2101,8 @@ namespace MetroWorkspaceW10M
                 return;
             }
 
-            for (int i = 0; i < list.Count; i++)
+            int tCount = Math.Min(list.Count, _tasksRenderLimit);
+            for (int i = 0; i < tCount; i++)
             {
                 TaskItem tk = list[i];
                 Border row = new Border
@@ -1861,6 +2173,12 @@ namespace MetroWorkspaceW10M
                     async delegate { await ToggleTaskItemAsync(captured, !captured.IsCompleted); }
                 );
                 TasksListPanel.Children.Add(row);
+            }
+            if (list.Count > tCount)
+            {
+                Button moreT = new Button { Content = "SHOW MORE (" + (list.Count - tCount) + " MORE)", Background = _palette.SurfaceBrush, Foreground = _palette.AccentBrush, BorderBrush = _palette.BorderBrush, BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 8, 0, 12), Padding = new Thickness(10) };
+                moreT.Click += delegate { _tasksRenderLimit += 60; RenderTasksList(); };
+                TasksListPanel.Children.Add(moreT);
             }
         }
 
@@ -2158,13 +2476,13 @@ namespace MetroWorkspaceW10M
                 ? DriveSearchBox.Text.Trim().ToLowerInvariant()
                 : string.Empty;
 
-            for (int i = 0; i < _storage.Data.DriveItems.Count; i++)
+            List<OneDriveItem> visibleDrive = string.IsNullOrEmpty(qFilter)
+                ? _storage.Data.DriveItems
+                : _storage.Data.DriveItems.Where(x => (x.Name ?? string.Empty).ToLowerInvariant().Contains(qFilter)).ToList();
+            int dCount = Math.Min(visibleDrive.Count, _driveRenderLimit);
+            for (int i = 0; i < dCount; i++)
             {
-                OneDriveItem it = _storage.Data.DriveItems[i];
-                if (!string.IsNullOrEmpty(qFilter) && !(it.Name ?? string.Empty).ToLowerInvariant().Contains(qFilter))
-                {
-                    continue;
-                }
+                OneDriveItem it = visibleDrive[i];
 
                 Border row = new Border
                 {
@@ -2252,6 +2570,12 @@ namespace MetroWorkspaceW10M
                     }
                 );
                 DriveListPanel.Children.Add(row);
+            }
+            if (visibleDrive.Count > dCount)
+            {
+                Button moreD = new Button { Content = "SHOW MORE (" + (visibleDrive.Count - dCount) + " MORE)", Background = _palette.SurfaceBrush, Foreground = _palette.AccentBrush, BorderBrush = _palette.BorderBrush, BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 8, 0, 12), Padding = new Thickness(10) };
+                moreD.Click += delegate { _driveRenderLimit += 50; RenderDriveList(); };
+                DriveListPanel.Children.Add(moreD);
             }
         }
 
@@ -2456,7 +2780,8 @@ namespace MetroWorkspaceW10M
                 return;
             }
 
-            for (int i = 0; i < _storage.Data.Notes.Count; i++)
+            int nCount = Math.Min(_storage.Data.Notes.Count, _notesRenderLimit);
+            for (int i = 0; i < nCount; i++)
             {
                 NoteItem n = _storage.Data.Notes[i];
                 Border row = new Border
@@ -2491,6 +2816,12 @@ namespace MetroWorkspaceW10M
                     delegate { CopyTextToClipboard(captured.Title + "\n\n" + (captured.ContentText ?? string.Empty), "Note copied to clipboard."); }
                 );
                 NotesListPanel.Children.Add(row);
+            }
+            if (_storage.Data.Notes.Count > nCount)
+            {
+                Button moreN = new Button { Content = "SHOW MORE (" + (_storage.Data.Notes.Count - nCount) + " MORE)", Background = _palette.SurfaceBrush, Foreground = _palette.AccentBrush, BorderBrush = _palette.BorderBrush, BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 8, 0, 12), Padding = new Thickness(10) };
+                moreN.Click += delegate { _notesRenderLimit += 50; RenderNotesList(); };
+                NotesListPanel.Children.Add(moreN);
             }
         }
 
@@ -2546,6 +2877,9 @@ namespace MetroWorkspaceW10M
         // ==================== SETTINGS & ACCOUNT WIZARD ====================
         private void PopulateSettingsUi()
         {
+            _isPopulatingSettings = true;
+            try
+            {
             WorkspaceSettings s = _storage.Data.Settings;
             GoogleClientIdBox.Text = s.GoogleClientId ?? string.Empty;
             GoogleClientSecretBox.Password = s.GoogleClientSecret ?? string.Empty;
@@ -2567,6 +2901,11 @@ namespace MetroWorkspaceW10M
             DefaultSignatureBox.Text = s.DefaultSignature ?? string.Empty;
 
             RenderSettingsAccountsList();
+            }
+            finally
+            {
+                _isPopulatingSettings = false;
+            }
         }
 
         private void RenderSettingsAccountsList()
@@ -2609,7 +2948,7 @@ namespace MetroWorkspaceW10M
                     _storage.Data.Tasks.RemoveAll(tk => tk.AccountId == captured.Id);
                     _storage.Data.DriveItems.RemoveAll(dr => dr.AccountId == captured.Id);
                     _storage.Data.Notes.RemoveAll(nt => nt.AccountId == captured.Id);
-                    await _storage.SaveAsync();
+                    await _storage.SaveAsync(true);
                     RebuildAccountFilters();
                     RenderAllHubs();
                     ShowStatus("Account removed.", false);
@@ -2634,7 +2973,7 @@ namespace MetroWorkspaceW10M
 
         private async void ThemeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (_palette == null) return;
+            if (_palette == null || _isPopulatingSettings) return;
             ComboBoxItem item = ThemeCombo.SelectedItem as ComboBoxItem;
             if (item == null) return;
             _storage.Data.Settings.Theme = item.Content.ToString();
@@ -2799,8 +3138,19 @@ namespace MetroWorkspaceW10M
                 TokenExpiryUtcTicks = DateTime.UtcNow.AddSeconds(tok.ExpiresInSeconds).Ticks
             };
 
-            _storage.Data.Accounts.Add(acc);
-            await _storage.SaveAsync();
+            AccountConfig existingG = _storage.Data.Accounts.FirstOrDefault(a => a.Provider == "GoogleOAuth" && string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
+            if (existingG != null)
+            {
+                existingG.AccessToken = tok.AccessToken;
+                if (!string.IsNullOrEmpty(tok.RefreshToken)) existingG.RefreshToken = tok.RefreshToken;
+                existingG.TokenExpiryUtcTicks = DateTime.UtcNow.AddSeconds(tok.ExpiresInSeconds).Ticks;
+                existingG.Enabled = true;
+            }
+            else
+            {
+                _storage.Data.Accounts.Add(acc);
+            }
+            await _storage.SaveAccountsOnlyAsync();
             AccountOverlay.Visibility = Visibility.Collapsed;
             RebuildAccountFilters();
             RenderSettingsAccountsList();
@@ -2855,7 +3205,7 @@ namespace MetroWorkspaceW10M
             };
 
             _storage.Data.Accounts.Add(acc);
-            await _storage.SaveAsync();
+            await _storage.SaveAccountsOnlyAsync();
             AccountOverlay.Visibility = Visibility.Collapsed;
             RebuildAccountFilters();
             RenderSettingsAccountsList();
@@ -2912,7 +3262,7 @@ namespace MetroWorkspaceW10M
                 return;
             }
             _storage.Data.Accounts.Add(acc);
-            await _storage.SaveAsync();
+            await _storage.SaveAccountsOnlyAsync();
             AccountOverlay.Visibility = Visibility.Collapsed;
             RebuildAccountFilters();
             RenderSettingsAccountsList();

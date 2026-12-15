@@ -13,6 +13,13 @@ namespace MetroWorkspaceW10M
         {
             this.InitializeComponent();
             this.Suspending += OnSuspending;
+            this.UnhandledException += OnUnhandledException;
+        }
+
+        private void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
+        {
+            // Prevent transient network or UI layout exceptions from force-closing the app on W10M
+            e.Handled = true;
         }
 
         protected override void OnLaunched(LaunchActivatedEventArgs e)

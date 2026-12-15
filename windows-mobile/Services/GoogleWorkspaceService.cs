@@ -28,7 +28,7 @@ namespace MetroWorkspaceW10M.Services
         private static HttpClient CreateClient()
         {
             HttpClient c = new HttpClient();
-            c.Timeout = TimeSpan.FromSeconds(45);
+            c.Timeout = TimeSpan.FromSeconds(15);
             c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.9");
             return c;
         }
@@ -181,8 +181,7 @@ namespace MetroWorkspaceW10M.Services
             List<MailMessageItem> list = new List<MailMessageItem>();
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
 
-            bool unlimited = (maxResults <= 0);
-            int targetCount = unlimited ? int.MaxValue : Math.Max(1, maxResults);
+            int targetCount = (maxResults <= 0) ? 50 : Math.Min(200, Math.Max(1, maxResults));
             string label = MapFolderToGmailLabel(folder);
 
             List<string> msgIds = new List<string>();
@@ -192,7 +191,7 @@ namespace MetroWorkspaceW10M.Services
             {
                 if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
 
-                int pageSize = unlimited ? 500 : Math.Min(500, targetCount - msgIds.Count);
+                int pageSize = Math.Min(100, targetCount - msgIds.Count);
                 StringBuilder url = new StringBuilder("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=" + pageSize);
                 if (!string.IsNullOrEmpty(label))
                 {
@@ -226,22 +225,32 @@ namespace MetroWorkspaceW10M.Services
                 if (string.IsNullOrEmpty(pageToken)) break;
             }
 
-            for (int i = 0; i < msgIds.Count; i++)
+            const int batchSize = 6;
+            for (int i = 0; i < msgIds.Count; i += batchSize)
             {
-                if (i > 0 && (i % 100 == 0))
+                if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
+                int count = Math.Min(batchSize, msgIds.Count - i);
+                List<Task<MailMessageItem>> batch = new List<Task<MailMessageItem>>(count);
+                for (int j = 0; j < count; j++)
                 {
-                    if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
+                    string id = msgIds[i + j];
+                    batch.Add(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            string detailUrl = "https://gmail.googleapis.com/gmail/v1/users/me/messages/" + Uri.EscapeDataString(id) + "?format=full";
+                            string detailJson = await GetJsonAsync(detailUrl, acc.AccessToken);
+                            if (string.IsNullOrEmpty(detailJson)) return null;
+                            return ParseGmailMessage(detailJson, acc, folder);
+                        }
+                        catch { return null; }
+                    }));
                 }
-
-                try
+                MailMessageItem[] results = await Task.WhenAll(batch);
+                for (int r = 0; r < results.Length; r++)
                 {
-                    string detailUrl = "https://gmail.googleapis.com/gmail/v1/users/me/messages/" + Uri.EscapeDataString(msgIds[i]) + "?format=full";
-                    string detailJson = await GetJsonAsync(detailUrl, acc.AccessToken);
-                    if (string.IsNullOrEmpty(detailJson)) continue;
-                    MailMessageItem item = ParseGmailMessage(detailJson, acc, folder);
-                    if (item != null) list.Add(item);
+                    if (results[r] != null) list.Add(results[r]);
                 }
-                catch { }
             }
             return list;
         }
@@ -439,11 +448,11 @@ namespace MetroWorkspaceW10M.Services
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
 
             string pageToken = string.Empty;
-            while (true)
+            while (list.Count < 600)
             {
                 if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
 
-                string url = "https://people.googleapis.com/v1/people/me/connections?pageSize=1000&personFields=names,emailAddresses,phoneNumbers,organizations";
+                string url = "https://people.googleapis.com/v1/people/me/connections?pageSize=500&personFields=names,emailAddresses,phoneNumbers,organizations";
                 if (!string.IsNullOrEmpty(pageToken))
                 {
                     url += "&pageToken=" + Uri.EscapeDataString(pageToken);
@@ -621,12 +630,11 @@ namespace MetroWorkspaceW10M.Services
             List<CalendarEventItem> list = new List<CalendarEventItem>();
             if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) return list;
 
+            int safeDays = (daysAhead <= 0) ? 365 : Math.Min(365, daysAhead);
             string timeMin = (daysAhead <= 0)
-                ? DateTime.UtcNow.AddYears(-15).ToString("yyyy-MM-ddTHH:mm:ssZ")
+                ? DateTime.UtcNow.AddMonths(-6).ToString("yyyy-MM-ddTHH:mm:ssZ")
                 : DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
-            string timeMax = (daysAhead <= 0)
-                ? DateTime.UtcNow.AddYears(10).ToString("yyyy-MM-ddTHH:mm:ssZ")
-                : DateTime.UtcNow.AddDays(daysAhead).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            string timeMax = DateTime.UtcNow.AddDays(safeDays).ToString("yyyy-MM-ddTHH:mm:ssZ");
 
             List<KeyValuePair<string, string>> calList = new List<KeyValuePair<string, string>>();
             string clJson = await GetJsonAsync("https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=50", acc.AccessToken);
@@ -657,8 +665,9 @@ namespace MetroWorkspaceW10M.Services
                 + "&timeMax=" + Uri.EscapeDataString(timeMax);
 
             string pageToken = string.Empty;
+            int calAdded = 0;
 
-            while (true)
+            while (calAdded < 150 && list.Count < 500)
             {
                 if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
 
@@ -730,6 +739,7 @@ namespace MetroWorkspaceW10M.Services
                         }
 
                         list.Add(item);
+                        calAdded++;
                     }
                 }
 
@@ -994,11 +1004,11 @@ namespace MetroWorkspaceW10M.Services
             }
 
             string pageToken = string.Empty;
-            while (list.Count < 500)
+            while (list.Count < 150)
             {
                 if (!await EnsureValidTokenAsync(acc, clientId, clientSecret)) break;
 
-                string url = "https://www.googleapis.com/drive/v3/files?pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true"
+                string url = "https://www.googleapis.com/drive/v3/files?pageSize=150&supportsAllDrives=true&includeItemsFromAllDrives=true"
                     + "&orderBy=" + Uri.EscapeDataString(orderBy)
                     + "&fields=" + Uri.EscapeDataString("nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink)")
                     + "&q=" + Uri.EscapeDataString(q);
