@@ -8,7 +8,7 @@
   <Identity
     Name="MetroWorkspaceW10M"
     Publisher="CN=MetroWorkspaceW10M"
-    Version="0.0.11.3" />
+    Version="0.0.12.0" />
 
   <mp:PhoneIdentity PhoneProductId="d6b14f22-910c-43f8-a82c-2e7b8c5e1290" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
@@ -43,8 +43,13 @@
             <uap:ShowOn Tile="square310x310Logo" />
           </uap:ShowNameOnTiles>
         </uap:DefaultTile>
-        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#000000" />
         <uap:LockScreen Notification="badgeAndTileText" BadgeLogo="Assets\BadgeLogo.png" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#000000" />
+        <uap:InitialRotationPreference>
+          <uap:Rotation Preference="portrait" />
+          <uap:Rotation Preference="landscape" />
+          <uap:Rotation Preference="landscapeFlipped" />
+        </uap:InitialRotationPreference>
       </uap:VisualElements>
     </Application>
   </Applications>

@@ -214,12 +214,34 @@
                         <Button x:Name="MailSyncBtn" Grid.Column="2" Content="SYNC" Click="MailSyncBtn_Click" Style="{StaticResource MetroSolidBtn}" Padding="8,4" Margin="4,0,0,0" />
                     </Grid>
 
-                    <!-- Quick Filter Chips (ALL / UNREAD / STARRED / FILES) -->
-                    <StackPanel x:Name="MailQuickFilterStrip" Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,6">
-                        <Button x:Name="FilterAllBtn" Content="ALL" Click="MailQuickFilter_Click" Tag="ALL" Style="{StaticResource MetroSolidBtn}" Padding="8,3" Margin="0,0,4,0" FontSize="10" />
-                        <Button x:Name="FilterUnreadBtn" Content="UNREAD" Click="MailQuickFilter_Click" Tag="UNREAD" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" Margin="0,0,4,0" FontSize="10" />
-                        <Button x:Name="FilterStarredBtn" Content="STARRED" Click="MailQuickFilter_Click" Tag="STARRED" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" Margin="0,0,4,0" FontSize="10" />
-                        <Button x:Name="FilterAttachBtn" Content="FILES" Click="MailQuickFilter_Click" Tag="ATTACHMENTS" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" FontSize="10" />
+                    <!-- Quick Filter Chips + Threading + Bulk Select -->
+                    <StackPanel Grid.Row="2" Margin="0,0,0,6">
+                        <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+                            <StackPanel x:Name="MailQuickFilterStrip" Orientation="Horizontal">
+                                <Button x:Name="FilterAllBtn" Content="ALL" Click="MailQuickFilter_Click" Tag="ALL" Style="{StaticResource MetroSolidBtn}" Padding="8,3" Margin="0,0,4,0" FontSize="10" />
+                                <Button x:Name="FilterUnreadBtn" Content="UNREAD" Click="MailQuickFilter_Click" Tag="UNREAD" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" Margin="0,0,4,0" FontSize="10" />
+                                <Button x:Name="FilterStarredBtn" Content="STARRED" Click="MailQuickFilter_Click" Tag="STARRED" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" Margin="0,0,4,0" FontSize="10" />
+                                <Button x:Name="FilterAttachBtn" Content="FILES" Click="MailQuickFilter_Click" Tag="ATTACHMENTS" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" Margin="0,0,4,0" FontSize="10" />
+                                <Button x:Name="FilterThreadsBtn" Content="THREADS" Click="MailThreadsToggle_Click" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" Margin="0,0,4,0" FontSize="10" />
+                                <Button x:Name="FilterSelectBtn" Content="SELECT" Click="MailSelectModeToggle_Click" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" FontSize="10" />
+                            </StackPanel>
+                        </ScrollViewer>
+                        <Border x:Name="MailBulkBar" Visibility="Collapsed" Background="#FF141414" BorderBrush="#FF00ABA9" BorderThickness="0,0,0,2" Padding="6,5" Margin="0,5,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="MailBulkCountText" Grid.Column="0" Text="0 selected" FontSize="11" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" />
+                                <Button Grid.Column="1" Content="READ" Click="BulkMarkReadBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="6,3" FontSize="9" Margin="4,0,0,0" />
+                                <Button Grid.Column="2" Content="ARCHIVE" Click="BulkArchiveBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="6,3" FontSize="9" Margin="4,0,0,0" />
+                                <Button Grid.Column="3" Content="DELETE" Click="BulkDeleteBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="6,3" FontSize="9" Margin="4,0,0,0" />
+                                <Button Grid.Column="4" Content="DONE" Click="MailSelectModeToggle_Click" Style="{StaticResource MetroSolidBtn}" Padding="7,3" FontSize="9" Margin="4,0,0,0" />
+                            </Grid>
+                        </Border>
                     </StackPanel>
 
                     <!-- Collapsible Search Bar -->

@@ -14,7 +14,10 @@ using Windows.Storage.Pickers;
 using Windows.Storage.Streams;
 using Windows.Networking.Connectivity;
 using Windows.System;
+using Windows.Graphics.Display;
+using Windows.Foundation.Metadata;
 using Windows.UI;
+using Windows.UI.ViewManagement;
 using Windows.UI.Core;
 using Windows.UI.Popups;
 using Windows.UI.Text;
@@ -38,6 +41,9 @@ namespace MetroWorkspaceW10M
         private string _selectedFolder = "INBOX";
         private MailMessageItem _currentMessage;
         private string _mailQuickFilter = "ALL";
+        private bool _mailGroupThreads = false;
+        private bool _mailSelectMode = false;
+        private readonly HashSet<string> _selectedMailKeys = new HashSet<string>();
         private List<MailMessageItem> _lastFilteredMail = new List<MailMessageItem>();
         private bool _readerAllowRemoteImages = true;
         private bool _readerLightSheet = true;
@@ -81,6 +87,8 @@ namespace MetroWorkspaceW10M
         public MainPage()
         {
             this.InitializeComponent();
+            try { DisplayInformation.AutoRotationPreferences = DisplayOrientations.None; } catch { }
+            ReaderWebView.ScriptNotify += ReaderWebView_ScriptNotify;
             if (Windows.Foundation.Metadata.ApiInformation.IsEventPresent("Windows.UI.Xaml.Controls.WebView", "NewWindowRequested"))
             {
                 ReaderWebView.NewWindowRequested += ReaderWebView_NewWindowRequested;
@@ -262,8 +270,24 @@ namespace MetroWorkspaceW10M
             }
         }
 
+        private void SyncStatusBarTheme()
+        {
+            try
+            {
+                if (ApiInformation.IsTypePresent("Windows.UI.ViewManagement.StatusBar") && _palette != null)
+                {
+                    StatusBar sb = StatusBar.GetForCurrentView();
+                    sb.BackgroundColor = _palette.IsLight ? Colors.White : Colors.Black;
+                    sb.BackgroundOpacity = 1.0;
+                    sb.ForegroundColor = _palette.IsLight ? Colors.Black : Colors.White;
+                }
+            }
+            catch { }
+        }
+
         private void ApplyTheme()
         {
+            SyncStatusBarTheme();
             WorkspaceSettings s = _storage.Data.Settings;
             _palette = ThemeService.GetPalette(s.Theme, s.AccentHex);
             this.RequestedTheme = _palette.IsLight ? ElementTheme.Light : ElementTheme.Dark;
@@ -938,7 +962,31 @@ namespace MetroWorkspaceW10M
             if (_mailQuickFilter == "UNREAD") query = query.Where(m => !m.IsRead);
             else if (_mailQuickFilter == "STARRED") query = query.Where(m => m.IsStarred);
             else if (_mailQuickFilter == "ATTACHMENTS") query = query.Where(m => m.HasAttachments);
-            List<MailMessageItem> filtered = query.ToList();
+            List<MailMessageItem> rawFiltered = query.ToList();
+            Dictionary<string, int> threadCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            List<MailMessageItem> filtered;
+            if (_mailGroupThreads)
+            {
+                filtered = new List<MailMessageItem>();
+                foreach (MailMessageItem m in rawFiltered)
+                {
+                    string normSubj = NormalizeThreadSubject(m.Subject);
+                    string key = m.AccountId + "|" + normSubj;
+                    if (threadCounts.ContainsKey(key))
+                    {
+                        threadCounts[key] = threadCounts[key] + 1;
+                    }
+                    else
+                    {
+                        threadCounts[key] = 1;
+                        filtered.Add(m);
+                    }
+                }
+            }
+            else
+            {
+                filtered = rawFiltered;
+            }
             _lastFilteredMail = filtered;
 
             if (filtered.Count == 0)
@@ -993,9 +1041,16 @@ namespace MetroWorkspaceW10M
                 topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+                string selKey = msg.AccountId + "|" + msg.Uid;
+                bool isChecked = _mailSelectMode && _selectedMailKeys.Contains(selKey);
+                string tCountKey = msg.AccountId + "|" + NormalizeThreadSubject(msg.Subject);
+                int tCount = (_mailGroupThreads && threadCounts.ContainsKey(tCountKey)) ? threadCounts[tCountKey] : 1;
+                string prefix = _mailSelectMode ? (isChecked ? "[X] " : "[ ] ") : string.Empty;
+                string suffix = (tCount > 1) ? ("  (" + tCount + ")") : string.Empty;
+
                 TextBlock fromTxt = new TextBlock
                 {
-                    Text = CleanSenderName(msg.From),
+                    Text = prefix + CleanSenderName(msg.From) + suffix,
                     FontSize = compact ? 14 : 16,
                     FontWeight = msg.IsRead ? FontWeights.Light : FontWeights.SemiBold,
                     Foreground = _palette.TextPrimaryBrush,
@@ -1045,6 +1100,15 @@ namespace MetroWorkspaceW10M
                 MailMessageItem captured = msg;
                 tapBtn.Click += async delegate
                 {
+                    if (_mailSelectMode)
+                    {
+                        string k = captured.AccountId + "|" + captured.Uid;
+                        if (_selectedMailKeys.Contains(k)) _selectedMailKeys.Remove(k);
+                        else _selectedMailKeys.Add(k);
+                        MailBulkCountText.Text = _selectedMailKeys.Count + " selected";
+                        RenderMailList();
+                        return;
+                    }
                     if (_selectedFolder == "DRAFTS" || captured.Folder == "DRAFTS")
                     {
                         OpenCompose(captured.To ?? string.Empty, captured.Cc ?? string.Empty, captured.Subject ?? string.Empty, captured.BodyText ?? string.Empty);
@@ -1386,6 +1450,7 @@ namespace MetroWorkspaceW10M
             string fullHtml = "<!DOCTYPE html><html><head><meta charset='utf-8'/><meta name='viewport' content='width=device-width,initial-scale=1'/>"
                 + "<style>html,body{margin:0;padding:10px 12px;background:" + bg + ";color:" + fg + ";font-family:'Segoe UI',sans-serif;font-size:" + px + "px;line-height:1.45;word-wrap:break-word;overflow-wrap:break-word;}"
                 + "img{max-width:100% !important;height:auto !important;}table{max-width:100% !important;}a{color:" + linkColor + ";word-break:break-word;}pre{white-space:pre-wrap;}</style>"
+                + "<script>document.addEventListener('click',function(e){var t=e.target;if(t&&t.tagName==='IMG'&&t.src){e.preventDefault();e.stopPropagation();try{window.external.notify('img:'+t.src);}catch(ex){}}},true);</script>"
                 + "</head><body>" + bodyContent + "</body></html>";
 
             ReaderPlainScroll.Visibility = Visibility.Collapsed;
@@ -1447,6 +1512,158 @@ namespace MetroWorkspaceW10M
             if (args == null || args.Uri == null) return;
             args.Handled = true;
             await OpenExternalLinkAsync(args.Uri);
+        }
+
+
+        private static string NormalizeThreadSubject(string subj)
+        {
+            if (string.IsNullOrWhiteSpace(subj)) return "(no subject)";
+            string s = Regex.Replace(subj.Trim(), "^((re|fwd|fw)\\s*:\\s*)+", "", RegexOptions.IgnoreCase).Trim();
+            return string.IsNullOrEmpty(s) ? "(no subject)" : s.ToLowerInvariant();
+        }
+
+        private void MailThreadsToggle_Click(object sender, RoutedEventArgs e)
+        {
+            _mailGroupThreads = !_mailGroupThreads;
+            FilterThreadsBtn.Background = _mailGroupThreads ? _palette.AccentBrush : new SolidColorBrush(Colors.Transparent);
+            FilterThreadsBtn.Foreground = _mailGroupThreads ? new SolidColorBrush(Colors.White) : _palette.TextPrimaryBrush;
+            RenderMailList();
+            ShowStatus(_mailGroupThreads ? "Conversation threads grouped." : "Showing all individual messages.", false);
+        }
+
+        private void MailSelectModeToggle_Click(object sender, RoutedEventArgs e)
+        {
+            _mailSelectMode = !_mailSelectMode;
+            _selectedMailKeys.Clear();
+            MailBulkBar.Visibility = _mailSelectMode ? Visibility.Visible : Visibility.Collapsed;
+            MailBulkCountText.Text = "0 selected";
+            FilterSelectBtn.Background = _mailSelectMode ? _palette.AccentBrush : new SolidColorBrush(Colors.Transparent);
+            FilterSelectBtn.Foreground = _mailSelectMode ? new SolidColorBrush(Colors.White) : _palette.TextPrimaryBrush;
+            RenderMailList();
+        }
+
+        private List<MailMessageItem> GetSelectedBulkMessages()
+        {
+            return _storage.Data.Messages
+                .Where(m => _selectedMailKeys.Contains(m.AccountId + "|" + m.Uid))
+                .ToList();
+        }
+
+        private async void BulkMarkReadBtn_Click(object sender, RoutedEventArgs e)
+        {
+            List<MailMessageItem> list = GetSelectedBulkMessages();
+            if (list.Count == 0) return;
+            foreach (MailMessageItem m in list) m.IsRead = true;
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            ShowStatus("Marked " + list.Count + " message(s) read.", false);
+            MailSelectModeToggle_Click(null, null);
+        }
+
+        private async void BulkArchiveBtn_Click(object sender, RoutedEventArgs e)
+        {
+            List<MailMessageItem> list = GetSelectedBulkMessages();
+            if (list.Count == 0) return;
+            int count = list.Count;
+            foreach (MailMessageItem m in list)
+            {
+                _storage.Data.Messages.Remove(m);
+                try
+                {
+                    AccountConfig acc = FindAccount(m.AccountId);
+                    if (acc != null && acc.Provider == "GoogleOAuth")
+                        await _google.ArchiveMessageAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, m.Uid);
+                    else if (acc != null && acc.Provider == "MicrosoftGraph")
+                        await _msGraph.ArchiveMessageAsync(acc, _storage.Data.Settings.MicrosoftClientId, m.Uid);
+                }
+                catch { }
+            }
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            ShowStatus("Archived " + count + " message(s).", false);
+            MailSelectModeToggle_Click(null, null);
+        }
+
+        private async void BulkDeleteBtn_Click(object sender, RoutedEventArgs e)
+        {
+            List<MailMessageItem> list = GetSelectedBulkMessages();
+            if (list.Count == 0) return;
+            int count = list.Count;
+            foreach (MailMessageItem m in list)
+            {
+                _storage.Data.Messages.Remove(m);
+                try
+                {
+                    AccountConfig acc = FindAccount(m.AccountId);
+                    if (acc != null && acc.Provider == "GoogleOAuth")
+                        await _google.TrashMessageAsync(acc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, m.Uid);
+                    else if (acc != null && acc.Provider == "MicrosoftGraph")
+                        await _msGraph.DeleteMessageAsync(acc, _storage.Data.Settings.MicrosoftClientId, m.Uid);
+                }
+                catch { }
+            }
+            await _storage.SaveAsync();
+            UpdateLiveTiles();
+            ShowStatus("Deleted " + count + " message(s).", false);
+            MailSelectModeToggle_Click(null, null);
+        }
+
+        private async void ReaderWebView_ScriptNotify(object sender, NotifyEventArgs e)
+        {
+            if (e == null || string.IsNullOrWhiteSpace(e.Value)) return;
+            string val = e.Value;
+            if (!val.StartsWith("img:", StringComparison.OrdinalIgnoreCase)) return;
+            string src = val.Substring(4).Trim();
+            if (string.IsNullOrEmpty(src)) return;
+
+            try
+            {
+                byte[] imgBytes = null;
+                string fileName = "email_image.jpg";
+                string mime = "image/jpeg";
+
+                if (src.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                {
+                    int comma = src.IndexOf(',');
+                    if (comma > 0)
+                    {
+                        string hdr = src.Substring(5, comma - 5);
+                        if (hdr.IndexOf("image/png", StringComparison.OrdinalIgnoreCase) >= 0) { mime = "image/png"; fileName = "email_image.png"; }
+                        else if (hdr.IndexOf("image/gif", StringComparison.OrdinalIgnoreCase) >= 0) { mime = "image/gif"; fileName = "email_image.gif"; }
+                        imgBytes = Convert.FromBase64String(src.Substring(comma + 1));
+                    }
+                }
+                else if (src.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || src.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    ShowStatus("Loading image for zoom viewer...", false);
+                    using (System.Net.Http.HttpClient hc = new System.Net.Http.HttpClient())
+                    {
+                        imgBytes = await hc.GetByteArrayAsync(src);
+                    }
+                    try
+                    {
+                        string seg = Path.GetFileName(new Uri(src).AbsolutePath);
+                        if (!string.IsNullOrWhiteSpace(seg) && seg.IndexOf('.') > 0) fileName = seg;
+                    }
+                    catch { }
+                }
+
+                if (imgBytes != null && imgBytes.Length > 0)
+                {
+                    EmailAttachmentItem inlineAtt = new EmailAttachmentItem
+                    {
+                        FileName = fileName,
+                        MimeType = mime,
+                        SizeBytes = imgBytes.Length,
+                        InlineData = imgBytes
+                    };
+                    await OpenInAppImageViewerAsync(inlineAtt, imgBytes);
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not open inline image: " + ex.Message, false);
+            }
         }
 
         private async Task OpenExternalLinkAsync(Uri uri)
