@@ -8,7 +8,7 @@
   <Identity
     Name="MetroWorkspaceW10M"
     Publisher="CN=MetroWorkspaceW10M"
-    Version="0.0.12.1" />
+    Version="0.0.12.3" />
 
   <mp:PhoneIdentity PhoneProductId="d6b14f22-910c-43f8-a82c-2e7b8c5e1290" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
@@ -34,7 +34,7 @@
         DisplayName="Metro Workspace"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png"
-        Description="Native Windows 10 Mobile Metro Mail, People, Calendar, Tasks, OneDrive &amp; OneNote Hub"
+        Description="Native Windows 10 Mobile Metro Mail, People, Calendar, Tasks, Drive Files &amp; Notes Hub"
         BackgroundColor="transparent">
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square310x310Logo="Assets\Square310x310Logo.png">
           <uap:ShowNameOnTiles>
@@ -45,11 +45,6 @@
         </uap:DefaultTile>
         <uap:LockScreen Notification="badgeAndTileText" BadgeLogo="Assets\BadgeLogo.png" />
         <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#000000" />
-        <uap:InitialRotationPreference>
-          <uap:Rotation Preference="portrait" />
-          <uap:Rotation Preference="landscape" />
-          <uap:Rotation Preference="landscapeFlipped" />
-        </uap:InitialRotationPreference>
       </uap:VisualElements>
     </Application>
   </Applications>

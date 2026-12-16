@@ -136,7 +136,7 @@
                                     <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE753;" FontSize="22" Foreground="#CCFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" />
                                     <StackPanel VerticalAlignment="Bottom">
                                         <TextBlock x:Name="TileFilesCount" Text="0" FontSize="34" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="36" />
-                                        <TextBlock Text="ONEDRIVE FILES" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
+                                        <TextBlock Text="DRIVE FILES" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
                                     </StackPanel>
                                 </Grid>
                             </Button>
@@ -145,7 +145,7 @@
                                     <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE70B;" FontSize="22" Foreground="#CCFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" />
                                     <StackPanel VerticalAlignment="Bottom">
                                         <TextBlock x:Name="TileNotesCount" Text="0" FontSize="34" FontWeight="Light" Foreground="#FFFFFFFF" LineHeight="36" />
-                                        <TextBlock Text="ONENOTE NOTES" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
+                                        <TextBlock Text="NOTES" FontSize="11" FontWeight="SemiBold" Foreground="#EEFFFFFF" CharacterSpacing="80" />
                                     </StackPanel>
                                 </Grid>
                             </Button>

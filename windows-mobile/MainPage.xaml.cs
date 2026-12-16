@@ -88,7 +88,6 @@ namespace MetroWorkspaceW10M
         public MainPage()
         {
             this.InitializeComponent();
-            try { DisplayInformation.AutoRotationPreferences = DisplayOrientations.None; } catch { }
             ReaderWebView.ScriptNotify += ReaderWebView_ScriptNotify;
             if (Windows.Foundation.Metadata.ApiInformation.IsEventPresent("Windows.UI.Xaml.Controls.WebView", "NewWindowRequested"))
             {
