@@ -708,7 +708,7 @@
                 <ScrollViewer x:Name="ReaderPlainScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <TextBlock x:Name="ReaderPlainText" Margin="14,12,14,20" FontSize="14" Foreground="#FFECECEC" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                 </ScrollViewer>
-                <WebView x:Name="ReaderWebView" Visibility="Visible" NavigationStarting="ReaderWebView_NavigationStarting" NewWindowRequested="ReaderWebView_NewWindowRequested" />
+                <WebView x:Name="ReaderWebView" Visibility="Visible" NavigationStarting="ReaderWebView_NavigationStarting" />
             </Grid>
             <Border Grid.Row="3" Background="#FF111111" BorderBrush="#FF262626" BorderThickness="0,1,0,0" Padding="8">
                 <Grid>
@@ -930,7 +930,7 @@
                 </Grid>
             </Border>
             <ProgressBar x:Name="BrowserProgressBar" Grid.Row="1" IsIndeterminate="True" Visibility="Collapsed" Foreground="#FF00ABA9" Background="Transparent" Height="3" />
-            <WebView x:Name="InAppBrowserWebView" Grid.Row="2" NavigationStarting="InAppBrowserWebView_NavigationStarting" NavigationCompleted="InAppBrowserWebView_NavigationCompleted" NewWindowRequested="InAppBrowserWebView_NewWindowRequested" />
+            <WebView x:Name="InAppBrowserWebView" Grid.Row="2" NavigationStarting="InAppBrowserWebView_NavigationStarting" NavigationCompleted="InAppBrowserWebView_NavigationCompleted" />
         </Grid>
 
         <!-- OVERLAY 6: IN-APP IMAGE VIEWER -->

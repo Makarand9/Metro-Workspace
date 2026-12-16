@@ -81,6 +81,11 @@ namespace MetroWorkspaceW10M
         public MainPage()
         {
             this.InitializeComponent();
+            if (Windows.Foundation.Metadata.ApiInformation.IsEventPresent("Windows.UI.Xaml.Controls.WebView", "NewWindowRequested"))
+            {
+                ReaderWebView.NewWindowRequested += ReaderWebView_NewWindowRequested;
+                InAppBrowserWebView.NewWindowRequested += InAppBrowserWebView_NewWindowRequested;
+            }
             this.Loaded += MainPage_Loaded;
             SystemNavigationManager.GetForCurrentView().BackRequested += MainPage_BackRequested;
         }

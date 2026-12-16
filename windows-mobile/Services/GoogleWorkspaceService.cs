@@ -1508,6 +1508,20 @@ namespace MetroWorkspaceW10M.Services
             }
         }
 
+        private static byte[] DecodeBase64UrlBytes(string input)
+        {
+            if (string.IsNullOrEmpty(input)) return null;
+            try
+            {
+                string s = input.Replace('-', '+').Replace('_', '/');
+                int mod = s.Length % 4;
+                if (mod == 2) s += "==";
+                else if (mod == 3) s += "=";
+                return Convert.FromBase64String(s);
+            }
+            catch { return null; }
+        }
+
         private static string DecodeBase64Url(string input)
         {
             try
