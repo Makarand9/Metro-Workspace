@@ -473,7 +473,25 @@ namespace MetroWorkspaceW10M.Services
             if (endTag > 0) body = body.Substring(0, endTag);
             body = body.TrimEnd(')', ' ', '\r', '\n');
 
-            if (body.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 || body.IndexOf("<div", StringComparison.OrdinalIgnoreCase) >= 0)
+            item.ListUnsubscribe = ExtractHeader(raw, "List-Unsubscribe");
+            string rootContentType = ExtractHeader(raw, "Content-Type");
+            string rootEncoding = ExtractHeader(raw, "Content-Transfer-Encoding");
+            string parsedPlain = string.Empty;
+            string parsedHtml = string.Empty;
+            List<EmailAttachmentItem> parsedAtts = new List<EmailAttachmentItem>();
+
+            ParseMimeEntity(rootContentType, rootEncoding, string.Empty, string.Empty, body, ref parsedPlain, ref parsedHtml, parsedAtts, 0);
+
+            if (!string.IsNullOrEmpty(parsedHtml))
+            {
+                item.BodyHtml = parsedHtml;
+                item.BodyText = !string.IsNullOrEmpty(parsedPlain) ? parsedPlain : StripHtml(parsedHtml);
+            }
+            else if (!string.IsNullOrEmpty(parsedPlain))
+            {
+                item.BodyText = parsedPlain;
+            }
+            else if (body.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 || body.IndexOf("<div", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 item.BodyHtml = DecodeQuotedPrintable(body);
                 item.BodyText = StripHtml(item.BodyHtml);
@@ -483,9 +501,135 @@ namespace MetroWorkspaceW10M.Services
                 item.BodyText = DecodeQuotedPrintable(body);
             }
 
+            if (parsedAtts.Count > 0)
+            {
+                item.Attachments = parsedAtts;
+                bool hasNonInline = false;
+                for (int k = 0; k < parsedAtts.Count; k++) { if (!parsedAtts[k].IsInline) { hasNonInline = true; break; } }
+                item.HasAttachments = hasNonInline;
+            }
+
             string snip = Regex.Replace(item.BodyText ?? string.Empty, "\\s+", " ").Trim();
             item.Snippet = snip.Length > 140 ? snip.Substring(0, 140) + "..." : snip;
             return item;
+        }
+
+        private static void ParseMimeEntity(string contentType, string transferEnc, string contentId, string contentDisp, string body, ref string plain, ref string html, List<EmailAttachmentItem> attachments, int depth)
+        {
+            if (depth > 6 || string.IsNullOrEmpty(body)) return;
+            string ct = contentType ?? string.Empty;
+            string enc = (transferEnc ?? string.Empty).Trim().ToLowerInvariant();
+            string cid = (contentId ?? string.Empty).Trim().Trim('<', '>').Trim();
+            string disp = contentDisp ?? string.Empty;
+
+            Match bm = Regex.Match(ct, "boundary\s*=\s*"?([^"\s;]+)"?", RegexOptions.IgnoreCase);
+            if (ct.IndexOf("multipart/", StringComparison.OrdinalIgnoreCase) >= 0 && bm.Success)
+            {
+                string boundary = "--" + bm.Groups[1].Value;
+                string[] parts = body.Split(new[] { boundary }, StringSplitOptions.None);
+                for (int i = 1; i < parts.Length; i++)
+                {
+                    string part = parts[i];
+                    if (part.StartsWith("--")) break;
+                    part = part.TrimStart('', '
+');
+                    int sep = part.IndexOf("
+
+");
+                    int sepLen = 4;
+                    if (sep < 0)
+                    {
+                        sep = part.IndexOf("
+
+");
+                        sepLen = 2;
+                    }
+                    if (sep < 0) continue;
+                    string hdrBlock = part.Substring(0, sep);
+                    string partBody = part.Substring(sep + sepLen).TrimEnd('', '
+');
+
+                    string pCt = ExtractHeader(hdrBlock, "Content-Type");
+                    string pEnc = ExtractHeader(hdrBlock, "Content-Transfer-Encoding");
+                    string pCid = ExtractHeader(hdrBlock, "Content-ID");
+                    string pDisp = ExtractHeader(hdrBlock, "Content-Disposition");
+                    ParseMimeEntity(pCt, pEnc, pCid, pDisp, partBody, ref plain, ref html, attachments, depth + 1);
+                }
+                return;
+            }
+
+            string mimeOnly = ct.Split(';')[0].Trim().ToLowerInvariant();
+            bool isAtt = disp.IndexOf("attachment", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isInline = disp.IndexOf("inline", StringComparison.OrdinalIgnoreCase) >= 0 || !string.IsNullOrEmpty(cid);
+
+            if ((mimeOnly == "text/html" || (string.IsNullOrEmpty(mimeOnly) && body.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0)) && !isAtt)
+            {
+                string decoded = DecodeTransferText(body, enc);
+                if (string.IsNullOrEmpty(html)) html = decoded;
+            }
+            else if ((mimeOnly == "text/plain" || string.IsNullOrEmpty(mimeOnly)) && !isAtt && string.IsNullOrEmpty(cid))
+            {
+                string decoded = DecodeTransferText(body, enc);
+                if (string.IsNullOrEmpty(plain)) plain = decoded;
+            }
+            else if (mimeOnly.StartsWith("image/") || isAtt || !string.IsNullOrEmpty(cid))
+            {
+                byte[] bytes = DecodeTransferBytes(body, enc);
+                if (bytes != null && bytes.Length > 0)
+                {
+                    string fname = ExtractMimeParam(disp, "filename");
+                    if (string.IsNullOrEmpty(fname)) fname = ExtractMimeParam(ct, "name");
+                    if (string.IsNullOrEmpty(fname)) fname = !string.IsNullOrEmpty(cid) ? cid : "attachment.bin";
+                    attachments.Add(new EmailAttachmentItem
+                    {
+                        AttachmentId = string.Empty,
+                        FileName = DecodeMimeWord(fname),
+                        MimeType = string.IsNullOrEmpty(mimeOnly) ? "application/octet-stream" : mimeOnly,
+                        SizeBytes = bytes.Length,
+                        ContentId = cid,
+                        IsInline = isInline && !isAtt,
+                        InlineData = bytes
+                    });
+                }
+            }
+        }
+
+        private static string ExtractMimeParam(string headerVal, string paramName)
+        {
+            if (string.IsNullOrEmpty(headerVal)) return string.Empty;
+            Match m = Regex.Match(headerVal, paramName + "\s*=\s*"?([^"\r\n;]+)"?", RegexOptions.IgnoreCase);
+            return m.Success ? m.Groups[1].Value.Trim() : string.Empty;
+        }
+
+        private static string DecodeTransferText(string data, string enc)
+        {
+            if (string.IsNullOrEmpty(data)) return string.Empty;
+            if (enc == "base64")
+            {
+                byte[] raw = DecodeTransferBytes(data, enc);
+                if (raw != null)
+                {
+                    try { return Encoding.UTF8.GetString(raw); } catch { }
+                }
+                return data;
+            }
+            if (enc == "quoted-printable") return DecodeQuotedPrintable(data);
+            return data;
+        }
+
+        private static byte[] DecodeTransferBytes(string data, string enc)
+        {
+            if (string.IsNullOrEmpty(data)) return null;
+            try
+            {
+                if (enc == "base64")
+                {
+                    string clean = Regex.Replace(data, "\s+", "");
+                    return Convert.FromBase64String(clean);
+                }
+                return Encoding.UTF8.GetBytes(enc == "quoted-printable" ? DecodeQuotedPrintable(data) : data);
+            }
+            catch { return null; }
         }
 
         private static string ExtractHeader(string raw, string name)

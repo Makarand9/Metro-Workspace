@@ -191,6 +191,7 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
@@ -213,8 +214,16 @@
                         <Button x:Name="MailSyncBtn" Grid.Column="2" Content="SYNC" Click="MailSyncBtn_Click" Style="{StaticResource MetroSolidBtn}" Padding="8,4" Margin="4,0,0,0" />
                     </Grid>
 
+                    <!-- Quick Filter Chips (ALL / UNREAD / STARRED / FILES) -->
+                    <StackPanel x:Name="MailQuickFilterStrip" Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,6">
+                        <Button x:Name="FilterAllBtn" Content="ALL" Click="MailQuickFilter_Click" Tag="ALL" Style="{StaticResource MetroSolidBtn}" Padding="8,3" Margin="0,0,4,0" FontSize="10" />
+                        <Button x:Name="FilterUnreadBtn" Content="UNREAD" Click="MailQuickFilter_Click" Tag="UNREAD" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" Margin="0,0,4,0" FontSize="10" />
+                        <Button x:Name="FilterStarredBtn" Content="STARRED" Click="MailQuickFilter_Click" Tag="STARRED" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" Margin="0,0,4,0" FontSize="10" />
+                        <Button x:Name="FilterAttachBtn" Content="FILES" Click="MailQuickFilter_Click" Tag="ATTACHMENTS" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" FontSize="10" />
+                    </StackPanel>
+
                     <!-- Collapsible Search Bar -->
-                    <Border x:Name="MailSearchBar" Grid.Row="2" Visibility="Collapsed" Background="#FF111111" BorderBrush="#FF00ABA9" BorderThickness="0,0,0,2" Padding="8,6" Margin="0,0,0,8">
+                    <Border x:Name="MailSearchBar" Grid.Row="3" Visibility="Collapsed" Background="#FF111111" BorderBrush="#FF00ABA9" BorderThickness="0,0,0,2" Padding="8,6" Margin="0,0,0,8">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -226,7 +235,7 @@
                     </Border>
 
                     <!-- Mail List -->
-                    <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer Grid.Row="4" VerticalScrollBarVisibility="Auto">
                         <StackPanel x:Name="MailListPanel" Margin="0,0,0,18" />
                     </ScrollViewer>
                 </Grid>
@@ -633,31 +642,60 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Button x:Name="ReaderBackBtn" Grid.Column="0" Click="ReaderBackBtn_Click" Background="Transparent" BorderThickness="0" Padding="8,6">
-                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72B;" FontSize="17" Foreground="#FFFFFFFF" />
-                    </Button>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal">
+                        <Button x:Name="ReaderBackBtn" Click="ReaderBackBtn_Click" Background="Transparent" BorderThickness="0" Padding="8,6">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72B;" FontSize="17" Foreground="#FFFFFFFF" />
+                        </Button>
+                        <Button x:Name="ReaderPrevBtn" Click="ReaderPrevBtn_Click" Background="Transparent" BorderThickness="0" Padding="6,6">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE76B;" FontSize="14" Foreground="#FFCCCCCC" />
+                        </Button>
+                        <Button x:Name="ReaderNextBtn" Click="ReaderNextBtn_Click" Background="Transparent" BorderThickness="0" Padding="6,6">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE76C;" FontSize="14" Foreground="#FFCCCCCC" />
+                        </Button>
+                    </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal">
-                        <Button x:Name="ReaderHtmlToggleBtn" Content="HTML" Click="ReaderHtmlToggleBtn_Click" Style="{StaticResource MetroOutlineBtn}" Margin="0,0,4,0" Padding="8,4" />
-                        <Button x:Name="ReaderStarBtn" Click="ReaderStarBtn_Click" Background="Transparent" BorderThickness="0" Padding="8,6">
-                            <TextBlock x:Name="ReaderStarIcon" FontFamily="Segoe MDL2 Assets" Text="&#xE734;" FontSize="17" Foreground="#FFFFFFFF" />
+                        <Button x:Name="ReaderThemeBtn" Content="DARK" Click="ReaderThemeBtn_Click" Style="{StaticResource MetroOutlineBtn}" Margin="0,0,4,0" Padding="6,4" FontSize="10" />
+                        <Button x:Name="ReaderHtmlToggleBtn" Content="TEXT" Click="ReaderHtmlToggleBtn_Click" Style="{StaticResource MetroOutlineBtn}" Margin="0,0,4,0" Padding="6,4" FontSize="10" />
+                        <Button x:Name="ReaderStarBtn" Click="ReaderStarBtn_Click" Background="Transparent" BorderThickness="0" Padding="7,6">
+                            <TextBlock x:Name="ReaderStarIcon" FontFamily="Segoe MDL2 Assets" Text="&#xE734;" FontSize="16" Foreground="#FFFFFFFF" />
                         </Button>
-                        <Button x:Name="ReaderUnreadBtn" Click="ReaderUnreadBtn_Click" Background="Transparent" BorderThickness="0" Padding="8,6">
-                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE715;" FontSize="17" Foreground="#FFFFFFFF" />
+                        <Button x:Name="ReaderUnreadBtn" Click="ReaderUnreadBtn_Click" Background="Transparent" BorderThickness="0" Padding="7,6">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE715;" FontSize="16" Foreground="#FFFFFFFF" />
                         </Button>
-                        <Button x:Name="ReaderArchiveBtn" Click="ReaderArchiveBtn_Click" Background="Transparent" BorderThickness="0" Padding="8,6">
-                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7B8;" FontSize="17" Foreground="#FF00ABA9" />
+                        <Button x:Name="ReaderArchiveBtn" Click="ReaderArchiveBtn_Click" Background="Transparent" BorderThickness="0" Padding="7,6">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7B8;" FontSize="16" Foreground="#FF00ABA9" />
                         </Button>
-                        <Button x:Name="ReaderDeleteBtn" Click="ReaderDeleteBtn_Click" Background="Transparent" BorderThickness="0" Padding="8,6">
-                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74D;" FontSize="17" Foreground="#FFE51400" />
+                        <Button x:Name="ReaderDeleteBtn" Click="ReaderDeleteBtn_Click" Background="Transparent" BorderThickness="0" Padding="7,6">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74D;" FontSize="16" Foreground="#FFE51400" />
                         </Button>
                     </StackPanel>
                 </Grid>
             </Border>
             <Border Grid.Row="1" Background="#FF0B0B0B" BorderBrush="#FF00ABA9" BorderThickness="0,0,0,2" Padding="14,10">
                 <StackPanel>
-                    <TextBlock x:Name="ReaderSubjectText" FontSize="20" FontWeight="Light" Foreground="#FFFFFFFF" TextWrapping="Wrap" />
-                    <TextBlock x:Name="ReaderFromText" FontSize="12" FontWeight="SemiBold" Foreground="#FF00ABA9" Margin="0,4,0,0" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ReaderSubjectText" FontSize="19" FontWeight="Light" Foreground="#FFFFFFFF" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ReaderFromText" FontSize="12" FontWeight="SemiBold" Foreground="#FF00ABA9" Margin="0,4,0,0" TextWrapping="Wrap" Tapped="ReaderFromText_Tapped" />
                     <TextBlock x:Name="ReaderMetaText" FontSize="11" Foreground="#FFA0A0A0" Margin="0,2,0,0" TextWrapping="Wrap" />
+                    <Border x:Name="ReaderRemoteImgBar" Visibility="Collapsed" Background="#FF161616" BorderBrush="#FFF09609" BorderThickness="3,0,0,0" Padding="8,6" Margin="0,6,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="External images hidden for privacy." FontSize="11" Foreground="#FFDDDDDD" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            <Button x:Name="ReaderShowImagesBtn" Grid.Column="1" Content="SHOW IMAGES" Click="ReaderShowImagesBtn_Click" Style="{StaticResource MetroSolidBtn}" Padding="8,4" FontSize="10" Margin="6,0,0,0" />
+                        </Grid>
+                    </Border>
+                    <Border x:Name="ReaderUnsubscribeBar" Visibility="Collapsed" Background="#FF161616" BorderBrush="#FF00ABA9" BorderThickness="3,0,0,0" Padding="8,5" Margin="0,6,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Mailing list / newsletter detected." FontSize="11" Foreground="#FFCCCCCC" VerticalAlignment="Center" />
+                            <Button x:Name="ReaderUnsubscribeBtn" Grid.Column="1" Content="UNSUBSCRIBE" Click="ReaderUnsubscribeBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="8,3" FontSize="10" Margin="6,0,0,0" />
+                        </Grid>
+                    </Border>
                     <Border x:Name="ReaderAttachmentsBorder" Visibility="Collapsed" Background="#FF141414" BorderBrush="#FF2A2A2A" BorderThickness="1" Padding="8,6" Margin="0,8,0,0">
                         <StackPanel>
                             <TextBlock Text="ATTACHMENTS" FontSize="10" FontWeight="Bold" Foreground="#FF00ABA9" CharacterSpacing="80" Margin="0,0,0,4" />
@@ -667,10 +705,10 @@
                 </StackPanel>
             </Border>
             <Grid Grid.Row="2">
-                <ScrollViewer x:Name="ReaderPlainScroll" Visibility="Visible" VerticalScrollBarVisibility="Auto">
+                <ScrollViewer x:Name="ReaderPlainScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <TextBlock x:Name="ReaderPlainText" Margin="14,12,14,20" FontSize="14" Foreground="#FFECECEC" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                 </ScrollViewer>
-                <WebView x:Name="ReaderWebView" Visibility="Collapsed" />
+                <WebView x:Name="ReaderWebView" Visibility="Visible" NavigationStarting="ReaderWebView_NavigationStarting" NewWindowRequested="ReaderWebView_NewWindowRequested" />
             </Grid>
             <Border Grid.Row="3" Background="#FF111111" BorderBrush="#FF262626" BorderThickness="0,1,0,0" Padding="8">
                 <Grid>
@@ -859,6 +897,66 @@
             </Border>
             <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
                 <TextBlock x:Name="NoteReaderBodyText" Margin="14,12,14,24" FontSize="14" Foreground="#FFECECEC" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            </ScrollViewer>
+        </Grid>
+
+        <!-- OVERLAY 5: IN-APP WEB BROWSER -->
+        <Grid x:Name="InAppBrowserOverlay" Grid.RowSpan="5" Visibility="Collapsed" Background="#FF000000">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Border Grid.Row="0" Background="#FF111111" BorderBrush="#FF00ABA9" BorderThickness="0,0,0,2" Padding="6,6">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="BrowserCloseBtn" Grid.Column="0" Click="BrowserCloseBtn_Click" Background="Transparent" BorderThickness="0" Padding="8,6">
+                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE711;" FontSize="15" Foreground="#FFFFFFFF" />
+                    </Button>
+                    <Button x:Name="BrowserBackBtn" Grid.Column="1" Click="BrowserBackBtn_Click" Background="Transparent" BorderThickness="0" Padding="7,6">
+                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72B;" FontSize="15" Foreground="#FFCCCCCC" />
+                    </Button>
+                    <Button x:Name="BrowserReloadBtn" Grid.Column="2" Click="BrowserReloadBtn_Click" Background="Transparent" BorderThickness="0" Padding="7,6">
+                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72C;" FontSize="15" Foreground="#FFCCCCCC" />
+                    </Button>
+                    <TextBlock x:Name="BrowserUrlText" Grid.Column="3" Text="" FontSize="11" Foreground="#FFA0A0A0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="6,0,6,0" />
+                    <Button x:Name="BrowserOpenEdgeBtn" Grid.Column="4" Content="EDGE" Click="BrowserOpenEdgeBtn_Click" Style="{StaticResource MetroSolidBtn}" Padding="8,4" FontSize="10" />
+                </Grid>
+            </Border>
+            <ProgressBar x:Name="BrowserProgressBar" Grid.Row="1" IsIndeterminate="True" Visibility="Collapsed" Foreground="#FF00ABA9" Background="Transparent" Height="3" />
+            <WebView x:Name="InAppBrowserWebView" Grid.Row="2" NavigationStarting="InAppBrowserWebView_NavigationStarting" NavigationCompleted="InAppBrowserWebView_NavigationCompleted" NewWindowRequested="InAppBrowserWebView_NewWindowRequested" />
+        </Grid>
+
+        <!-- OVERLAY 6: IN-APP IMAGE VIEWER -->
+        <Grid x:Name="ImageViewerOverlay" Grid.RowSpan="5" Visibility="Collapsed" Background="#FF000000">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Border Grid.Row="0" Background="#FF111111" BorderBrush="#FF00ABA9" BorderThickness="0,0,0,2" Padding="8,6">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="ImageViewerCloseBtn" Grid.Column="0" Click="ImageViewerCloseBtn_Click" Background="Transparent" BorderThickness="0" Padding="8,6">
+                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72B;" FontSize="16" Foreground="#FFFFFFFF" />
+                    </Button>
+                    <TextBlock x:Name="ImageViewerTitleText" Grid.Column="1" Text="Image" FontSize="13" FontWeight="SemiBold" Foreground="#FFFFFFFF" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="6,0,6,0" />
+                    <Button x:Name="ImageViewerSaveBtn" Grid.Column="2" Content="SAVE" Click="ImageViewerSaveBtn_Click" Style="{StaticResource MetroOutlineBtn}" Padding="8,4" FontSize="10" Margin="0,0,4,0" />
+                    <Button x:Name="ImageViewerExternalBtn" Grid.Column="3" Content="OPEN APP" Click="ImageViewerExternalBtn_Click" Style="{StaticResource MetroSolidBtn}" Padding="8,4" FontSize="10" />
+                </Grid>
+            </Border>
+            <ScrollViewer x:Name="ImageViewerScroll" Grid.Row="1" ZoomMode="Enabled" MinZoomFactor="1" MaxZoomFactor="4" HorizontalScrollMode="Enabled" VerticalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                <Image x:Name="ImageViewerImg" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
             </ScrollViewer>
         </Grid>
     </Grid>

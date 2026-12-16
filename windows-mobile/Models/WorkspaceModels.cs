@@ -75,6 +75,8 @@ namespace MetroWorkspaceW10M.Models
         public string FileName { get; set; }
         public string MimeType { get; set; }
         public long SizeBytes { get; set; }
+        public string ContentId { get; set; }
+        public bool IsInline { get; set; }
         public byte[] InlineData { get; set; }
 
         public EmailAttachmentItem()
@@ -83,6 +85,8 @@ namespace MetroWorkspaceW10M.Models
             FileName = "attachment.bin";
             MimeType = "application/octet-stream";
             SizeBytes = 0;
+            ContentId = string.Empty;
+            IsInline = false;
             InlineData = null;
         }
     }
@@ -106,6 +110,7 @@ namespace MetroWorkspaceW10M.Models
         public bool IsRead { get; set; }
         public bool IsStarred { get; set; }
         public bool HasAttachments { get; set; }
+        public string ListUnsubscribe { get; set; }
         public List<EmailAttachmentItem> Attachments { get; set; }
 
         public MailMessageItem()
@@ -127,6 +132,7 @@ namespace MetroWorkspaceW10M.Models
             IsRead = false;
             IsStarred = false;
             HasAttachments = false;
+            ListUnsubscribe = string.Empty;
             Attachments = new List<EmailAttachmentItem>();
         }
     }

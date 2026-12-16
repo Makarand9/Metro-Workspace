@@ -396,12 +396,16 @@ namespace MetroWorkspaceW10M.Services
                     {
                         try { raw = Convert.FromBase64String(cb); } catch { }
                     }
+                    string cid = GetStr(ao, "contentId", string.Empty).Trim().Trim('<', '>').Trim();
+                    bool isInl = GetBool(ao, "isInline", false) || !string.IsNullOrEmpty(cid);
                     list.Add(new EmailAttachmentItem
                     {
                         AttachmentId = GetStr(ao, "id", string.Empty),
                         FileName = GetStr(ao, "name", "attachment.bin"),
                         MimeType = GetStr(ao, "contentType", "application/octet-stream"),
                         SizeBytes = GetLong(ao, "size", raw != null ? raw.Length : 0),
+                        ContentId = cid,
+                        IsInline = isInl,
                         InlineData = raw
                     });
                 }

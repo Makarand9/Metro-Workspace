@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading.Tasks;
 using MetroWorkspaceW10M.Models;
@@ -21,6 +22,7 @@ using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Input;
 using Windows.UI.Xaml.Media;
+using Windows.UI.Xaml.Media.Imaging;
 
 namespace MetroWorkspaceW10M
 {
@@ -35,6 +37,14 @@ namespace MetroWorkspaceW10M
         private string _selectedAccountId = "ALL";
         private string _selectedFolder = "INBOX";
         private MailMessageItem _currentMessage;
+        private string _mailQuickFilter = "ALL";
+        private List<MailMessageItem> _lastFilteredMail = new List<MailMessageItem>();
+        private bool _readerAllowRemoteImages = true;
+        private bool _readerLightSheet = true;
+        private string _currentUnsubscribeTarget = string.Empty;
+        private string _currentBrowserUrl = string.Empty;
+        private EmailAttachmentItem _currentImageViewerAtt;
+        private byte[] _currentImageViewerBytes;
         private readonly List<EmailAttachmentItem> _composeAttachments = new List<EmailAttachmentItem>();
         private bool _readerHtmlMode = false;
         private string _pendingMsDeviceCode = string.Empty;
@@ -109,7 +119,24 @@ namespace MetroWorkspaceW10M
 
         private void MainPage_BackRequested(object sender, BackRequestedEventArgs e)
         {
-            if (AccountOverlay.Visibility == Visibility.Visible)
+            if (ImageViewerOverlay.Visibility == Visibility.Visible)
+            {
+                CloseImageViewer();
+                e.Handled = true;
+            }
+            else if (InAppBrowserOverlay.Visibility == Visibility.Visible)
+            {
+                if (InAppBrowserWebView.CanGoBack)
+                {
+                    InAppBrowserWebView.GoBack();
+                }
+                else
+                {
+                    CloseInAppBrowser();
+                }
+                e.Handled = true;
+            }
+            else if (AccountOverlay.Visibility == Visibility.Visible)
             {
                 AccountOverlay.Visibility = Visibility.Collapsed;
                 e.Handled = true;
@@ -901,9 +928,13 @@ namespace MetroWorkspaceW10M
                 return;
             }
 
-            List<MailMessageItem> filtered = _storage.Data.Messages
-                .Where(m => _selectedAccountId == "ALL" || m.AccountId == _selectedAccountId)
-                .ToList();
+            IEnumerable<MailMessageItem> query = _storage.Data.Messages
+                .Where(m => _selectedAccountId == "ALL" || m.AccountId == _selectedAccountId);
+            if (_mailQuickFilter == "UNREAD") query = query.Where(m => !m.IsRead);
+            else if (_mailQuickFilter == "STARRED") query = query.Where(m => m.IsStarred);
+            else if (_mailQuickFilter == "ATTACHMENTS") query = query.Where(m => m.HasAttachments);
+            List<MailMessageItem> filtered = query.ToList();
+            _lastFilteredMail = filtered;
 
             if (filtered.Count == 0)
             {
@@ -1118,10 +1149,14 @@ namespace MetroWorkspaceW10M
         private async Task OpenReaderAsync(MailMessageItem msg)
         {
             _currentMessage = msg;
-            _readerHtmlMode = false;
+            _readerHtmlMode = true;
+            _readerAllowRemoteImages = _storage.Data.Settings.AutoLoadRemoteImages;
             ReaderSubjectText.Text = msg.Subject;
             ReaderFromText.Text = "FROM: " + msg.From;
-            ReaderMetaText.Text = "To: " + msg.To + "  |  " + msg.DateText + "  |  " + msg.AccountEmail;
+            string meta = "To: " + msg.To;
+            if (!string.IsNullOrWhiteSpace(msg.Cc)) meta += "  |  Cc: " + msg.Cc;
+            meta += "  |  " + msg.DateText + "  |  " + msg.AccountEmail;
+            ReaderMetaText.Text = meta;
             ReaderStarIcon.Text = msg.IsStarred ? "\uE735" : "\uE734";
             ReaderStarIcon.Foreground = msg.IsStarred ? new SolidColorBrush(Color.FromArgb(255, 240, 150, 9)) : _palette.TextPrimaryBrush;
 
@@ -1131,25 +1166,57 @@ namespace MetroWorkspaceW10M
             ReaderPlainText.FontSize = fs;
             ReaderPlainText.Text = string.IsNullOrWhiteSpace(msg.BodyText) ? msg.Snippet : msg.BodyText;
 
-            ReaderPlainScroll.Visibility = Visibility.Visible;
-            ReaderWebView.Visibility = Visibility.Collapsed;
-            ReaderHtmlToggleBtn.Content = "HTML";
-            ReaderHtmlToggleBtn.Visibility = string.IsNullOrWhiteSpace(msg.BodyHtml) ? Visibility.Collapsed : Visibility.Visible;
+            _currentUnsubscribeTarget = ExtractUnsubscribeTarget(msg);
+            ReaderUnsubscribeBar.Visibility = string.IsNullOrEmpty(_currentUnsubscribeTarget) ? Visibility.Collapsed : Visibility.Visible;
 
+            ReaderHtmlToggleBtn.Visibility = Visibility.Visible;
+            ReaderHtmlToggleBtn.Content = "TEXT";
+            ReaderThemeBtn.Content = _readerLightSheet ? "DARK" : "LIGHT";
+
+            UpdateReaderNavButtons();
             RenderReaderAttachments(msg);
+            RenderReaderBodyHtml(msg);
             ReaderOverlay.Visibility = Visibility.Visible;
 
-            if (msg.HasAttachments && (msg.Attachments == null || msg.Attachments.Count == 0))
+            bool needsCid = !string.IsNullOrEmpty(msg.BodyHtml) && msg.BodyHtml.IndexOf("cid:", StringComparison.OrdinalIgnoreCase) >= 0;
+            AccountConfig attAcc = FindAccount(msg.AccountId);
+
+            if (attAcc != null && attAcc.Provider == "MicrosoftGraph" && (msg.HasAttachments || needsCid))
             {
-                AccountConfig attAcc = FindAccount(msg.AccountId);
-                if (attAcc != null && attAcc.Provider == "MicrosoftGraph")
+                bool alreadyHaveAtts = msg.Attachments != null && msg.Attachments.Count > 0;
+                if (!alreadyHaveAtts)
                 {
                     List<EmailAttachmentItem> fetched = await _msGraph.FetchAttachmentsAsync(attAcc, _storage.Data.Settings.MicrosoftClientId, msg.Uid);
                     if (fetched.Count > 0)
                     {
                         msg.Attachments = fetched;
-                        if (_currentMessage == msg) RenderReaderAttachments(msg);
+                        if (_currentMessage == msg)
+                        {
+                            RenderReaderAttachments(msg);
+                            if (needsCid && _readerHtmlMode) RenderReaderBodyHtml(msg);
+                        }
                     }
+                }
+            }
+            else if (attAcc != null && attAcc.Provider == "GoogleOAuth" && needsCid && msg.Attachments != null)
+            {
+                bool loadedAnyCid = false;
+                for (int i = 0; i < msg.Attachments.Count; i++)
+                {
+                    EmailAttachmentItem a = msg.Attachments[i];
+                    if (a != null && !string.IsNullOrEmpty(a.ContentId) && (a.InlineData == null || a.InlineData.Length == 0) && !string.IsNullOrEmpty(a.AttachmentId))
+                    {
+                        byte[] raw = await _google.DownloadAttachmentAsync(attAcc, _storage.Data.Settings.GoogleClientId, _storage.Data.Settings.GoogleClientSecret, msg.Uid, a.AttachmentId);
+                        if (raw != null && raw.Length > 0)
+                        {
+                            a.InlineData = raw;
+                            loadedAnyCid = true;
+                        }
+                    }
+                }
+                if (loadedAnyCid && _currentMessage == msg && _readerHtmlMode)
+                {
+                    RenderReaderBodyHtml(msg);
                 }
             }
 
@@ -1163,20 +1230,451 @@ namespace MetroWorkspaceW10M
             }
         }
 
-        private void ReaderBackBtn_Click(object sender, RoutedEventArgs e) { ReaderOverlay.Visibility = Visibility.Collapsed; }
+        private void ReaderBackBtn_Click(object sender, RoutedEventArgs e)
+        {
+            ReaderOverlay.Visibility = Visibility.Collapsed;
+            try { ReaderWebView.NavigateToString(""); } catch { }
+        }
+
+        private void UpdateReaderNavButtons()
+        {
+            if (_currentMessage == null || _lastFilteredMail == null || _lastFilteredMail.Count == 0)
+            {
+                ReaderPrevBtn.IsEnabled = false;
+                ReaderNextBtn.IsEnabled = false;
+                return;
+            }
+            int idx = _lastFilteredMail.IndexOf(_currentMessage);
+            ReaderPrevBtn.IsEnabled = idx > 0;
+            ReaderNextBtn.IsEnabled = idx >= 0 && idx < _lastFilteredMail.Count - 1;
+        }
+
+        private async void ReaderPrevBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentMessage == null || _lastFilteredMail == null) return;
+            int idx = _lastFilteredMail.IndexOf(_currentMessage);
+            if (idx > 0) await OpenReaderAsync(_lastFilteredMail[idx - 1]);
+        }
+
+        private async void ReaderNextBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentMessage == null || _lastFilteredMail == null) return;
+            int idx = _lastFilteredMail.IndexOf(_currentMessage);
+            if (idx >= 0 && idx < _lastFilteredMail.Count - 1) await OpenReaderAsync(_lastFilteredMail[idx + 1]);
+        }
+
+        private void MailQuickFilter_Click(object sender, RoutedEventArgs e)
+        {
+            Button btn = sender as Button;
+            if (btn == null) return;
+            string tag = btn.Tag as string;
+            if (string.IsNullOrEmpty(tag)) return;
+            _mailQuickFilter = tag;
+            _mailRenderLimit = 50;
+            Button[] chips = new[] { FilterAllBtn, FilterUnreadBtn, FilterStarredBtn, FilterAttachBtn };
+            for (int i = 0; i < chips.Length; i++)
+            {
+                if (chips[i] == null) continue;
+                bool active = string.Equals(chips[i].Tag as string, _mailQuickFilter, StringComparison.OrdinalIgnoreCase);
+                chips[i].Background = active ? _palette.AccentBrush : new SolidColorBrush(Colors.Transparent);
+                chips[i].Foreground = active ? new SolidColorBrush(Colors.White) : _palette.TextPrimaryBrush;
+            }
+            RenderMailList();
+        }
+
+        private void ReaderFromText_Tapped(object sender, TappedRoutedEventArgs e)
+        {
+            if (_currentMessage == null) return;
+            string addr = ExtractEmailAddress(_currentMessage.From);
+            if (!string.IsNullOrWhiteSpace(addr))
+            {
+                CopyToClipboard(addr);
+                ShowStatus("Copied sender address: " + addr, false);
+            }
+        }
+
+        private void ReaderThemeBtn_Click(object sender, RoutedEventArgs e)
+        {
+            _readerLightSheet = !_readerLightSheet;
+            ReaderThemeBtn.Content = _readerLightSheet ? "DARK" : "LIGHT";
+            if (_currentMessage != null && _readerHtmlMode) RenderReaderBodyHtml(_currentMessage);
+        }
+
+        private void ReaderShowImagesBtn_Click(object sender, RoutedEventArgs e)
+        {
+            _readerAllowRemoteImages = true;
+            ReaderRemoteImgBar.Visibility = Visibility.Collapsed;
+            if (_currentMessage != null && _readerHtmlMode) RenderReaderBodyHtml(_currentMessage);
+        }
+
+        private async void ReaderUnsubscribeBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrEmpty(_currentUnsubscribeTarget)) return;
+            if (_currentUnsubscribeTarget.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
+            {
+                HandleMailtoUri(_currentUnsubscribeTarget);
+                return;
+            }
+            try
+            {
+                await Launcher.LaunchUriAsync(new Uri(_currentUnsubscribeTarget));
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not open unsubscribe link: " + ex.Message, false);
+            }
+        }
+
+        private static string ExtractUnsubscribeTarget(MailMessageItem msg)
+        {
+            if (msg == null) return string.Empty;
+            if (!string.IsNullOrWhiteSpace(msg.ListUnsubscribe))
+            {
+                Match hm = Regex.Match(msg.ListUnsubscribe, "<(https?://[^>]+)>", RegexOptions.IgnoreCase);
+                if (hm.Success) return hm.Groups[1].Value.Trim();
+                Match mm = Regex.Match(msg.ListUnsubscribe, "<(mailto:[^>]+)>", RegexOptions.IgnoreCase);
+                if (mm.Success) return mm.Groups[1].Value.Trim();
+            }
+            if (!string.IsNullOrWhiteSpace(msg.BodyHtml))
+            {
+                Match m = Regex.Match(msg.BodyHtml, "<a[^>]+href=["'](https?://[^"']+)["'][^>]*>[^<]*unsubscribe[^<]*</a>", RegexOptions.IgnoreCase);
+                if (m.Success) return System.Net.WebUtility.HtmlDecode(m.Groups[1].Value.Trim());
+            }
+            return string.Empty;
+        }
+
+        private void RenderReaderBodyHtml(MailMessageItem msg)
+        {
+            if (msg == null) return;
+            string rawHtml = msg.BodyHtml;
+            bool isRich = !string.IsNullOrWhiteSpace(rawHtml);
+            string bodyContent;
+            if (isRich)
+            {
+                bodyContent = SanitizeEmailHtml(rawHtml);
+                bodyContent = InlineCidImages(bodyContent, msg.Attachments);
+            }
+            else
+            {
+                string plain = string.IsNullOrWhiteSpace(msg.BodyText) ? (msg.Snippet ?? string.Empty) : msg.BodyText;
+                bodyContent = ConvertPlainTextToClickableHtml(plain);
+            }
+
+            bool hasRemoteImgs = Regex.IsMatch(bodyContent, "<img\b[^>]*\bsrc\s*=\s*["']?https?://", RegexOptions.IgnoreCase);
+            if (hasRemoteImgs && !_readerAllowRemoteImages)
+            {
+                ReaderRemoteImgBar.Visibility = Visibility.Visible;
+                bodyContent = Regex.Replace(bodyContent, "(<img\b[^>]*?)\bsrc\s*=\s*(["']?https?://[^"'\s>]+["']?)", "$1data-blocked-src=$2", RegexOptions.IgnoreCase);
+            }
+            else
+            {
+                ReaderRemoteImgBar.Visibility = Visibility.Collapsed;
+            }
+
+            string bg = _readerLightSheet ? "#ffffff" : "#000000";
+            string fg = _readerLightSheet ? "#1a1a1a" : "#ececec";
+            string linkColor = _readerLightSheet ? "#0078D7" : "#00ABA9";
+            int px = 14;
+            if (_storage.Data.Settings.FontSize == "Small") px = 12;
+            else if (_storage.Data.Settings.FontSize == "Large") px = 17;
+
+            string fullHtml = "<!DOCTYPE html><html><head><meta charset='utf-8'/><meta name='viewport' content='width=device-width,initial-scale=1'/>"
+                + "<style>html,body{margin:0;padding:10px 12px;background:" + bg + ";color:" + fg + ";font-family:'Segoe UI',sans-serif;font-size:" + px + "px;line-height:1.45;word-wrap:break-word;overflow-wrap:break-word;}"
+                + "img{max-width:100% !important;height:auto !important;}table{max-width:100% !important;}a{color:" + linkColor + ";word-break:break-word;}pre{white-space:pre-wrap;}</style>"
+                + "</head><body>" + bodyContent + "</body></html>";
+
+            ReaderPlainScroll.Visibility = Visibility.Collapsed;
+            ReaderWebView.Visibility = Visibility.Visible;
+            ReaderWebView.NavigateToString(fullHtml);
+        }
+
+        private static string SanitizeEmailHtml(string html)
+        {
+            if (string.IsNullOrEmpty(html)) return string.Empty;
+            string s = Regex.Replace(html, "<script\b[^>]*>[\s\S]*?</script>", "", RegexOptions.IgnoreCase);
+            s = Regex.Replace(s, "<iframe\b[^>]*>[\s\S]*?</iframe>", "", RegexOptions.IgnoreCase);
+            s = Regex.Replace(s, "<(object|embed|applet)\b[^>]*>[\s\S]*?</\1>", "", RegexOptions.IgnoreCase);
+            s = Regex.Replace(s, "\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)", "", RegexOptions.IgnoreCase);
+            return s;
+        }
+
+        private static string InlineCidImages(string html, List<EmailAttachmentItem> attachments)
+        {
+            if (string.IsNullOrEmpty(html) || attachments == null || attachments.Count == 0) return html;
+            if (html.IndexOf("cid:", StringComparison.OrdinalIgnoreCase) < 0) return html;
+
+            string result = html;
+            for (int i = 0; i < attachments.Count; i++)
+            {
+                EmailAttachmentItem att = attachments[i];
+                if (att == null || string.IsNullOrEmpty(att.ContentId) || att.InlineData == null || att.InlineData.Length == 0) continue;
+                string mime = string.IsNullOrEmpty(att.MimeType) ? "image/png" : att.MimeType;
+                string dataUri = "data:" + mime + ";base64," + Convert.ToBase64String(att.InlineData);
+                string pattern = "cid:" + Regex.Escape(att.ContentId);
+                result = Regex.Replace(result, pattern, dataUri, RegexOptions.IgnoreCase);
+            }
+            return result;
+        }
+
+        private static string ConvertPlainTextToClickableHtml(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            string esc = System.Net.WebUtility.HtmlEncode(text);
+            esc = Regex.Replace(esc, "(https?://[^\s<>"]+)", "<a href="$1">$1</a>", RegexOptions.IgnoreCase);
+            esc = Regex.Replace(esc, "(?<![\w/])(www\.[^\s<>"]+)", "<a href="https://$1">$1</a>", RegexOptions.IgnoreCase);
+            esc = Regex.Replace(esc, "\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b", "<a href="mailto:$1">$1</a>");
+            return "<div style='white-space:pre-wrap;'>" + esc + "</div>";
+        }
+
+        private async void ReaderWebView_NavigationStarting(WebView sender, WebViewNavigationStartingEventArgs args)
+        {
+            if (args == null || args.Uri == null) return;
+            string scheme = (args.Uri.Scheme ?? string.Empty).ToLowerInvariant();
+            if (scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel")
+            {
+                args.Cancel = true;
+                await OpenExternalLinkAsync(args.Uri);
+            }
+        }
+
+        private async void ReaderWebView_NewWindowRequested(WebView sender, WebViewNewWindowRequestedEventArgs args)
+        {
+            if (args == null || args.Uri == null) return;
+            args.Handled = true;
+            await OpenExternalLinkAsync(args.Uri);
+        }
+
+        private async Task OpenExternalLinkAsync(Uri uri)
+        {
+            if (uri == null) return;
+            string scheme = (uri.Scheme ?? string.Empty).ToLowerInvariant();
+            if (scheme == "mailto")
+            {
+                HandleMailtoUri(uri.OriginalString);
+                return;
+            }
+            if (scheme == "http" || scheme == "https")
+            {
+                OpenInAppBrowser(uri);
+                return;
+            }
+            try
+            {
+                await Launcher.LaunchUriAsync(uri);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not open link: " + ex.Message, false);
+            }
+        }
+
+        private void OpenInAppBrowser(Uri uri)
+        {
+            if (uri == null) return;
+            _currentBrowserUrl = uri.AbsoluteUri;
+            BrowserUrlText.Text = uri.Host + uri.PathAndQuery;
+            BrowserProgressBar.Visibility = Visibility.Visible;
+            InAppBrowserOverlay.Visibility = Visibility.Visible;
+            try
+            {
+                InAppBrowserWebView.Navigate(uri);
+            }
+            catch (Exception ex)
+            {
+                BrowserProgressBar.Visibility = Visibility.Collapsed;
+                ShowStatus("Browser error: " + ex.Message, false);
+            }
+        }
+
+        private void CloseInAppBrowser()
+        {
+            InAppBrowserOverlay.Visibility = Visibility.Collapsed;
+            BrowserProgressBar.Visibility = Visibility.Collapsed;
+            try { InAppBrowserWebView.NavigateToString(""); } catch { }
+        }
+
+        private void BrowserCloseBtn_Click(object sender, RoutedEventArgs e)
+        {
+            CloseInAppBrowser();
+        }
+
+        private void BrowserBackBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (InAppBrowserWebView.CanGoBack) InAppBrowserWebView.GoBack();
+            else CloseInAppBrowser();
+        }
+
+        private void BrowserReloadBtn_Click(object sender, RoutedEventArgs e)
+        {
+            try { InAppBrowserWebView.Refresh(); } catch { }
+        }
+
+        private async void BrowserOpenEdgeBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(_currentBrowserUrl)) return;
+            try { await Launcher.LaunchUriAsync(new Uri(_currentBrowserUrl)); }
+            catch (Exception ex) { ShowStatus("Could not open Edge: " + ex.Message, false); }
+        }
+
+        private void InAppBrowserWebView_NavigationStarting(WebView sender, WebViewNavigationStartingEventArgs args)
+        {
+            BrowserProgressBar.Visibility = Visibility.Visible;
+            if (args != null && args.Uri != null)
+            {
+                string sc = (args.Uri.Scheme ?? string.Empty).ToLowerInvariant();
+                if (sc == "http" || sc == "https")
+                {
+                    _currentBrowserUrl = args.Uri.AbsoluteUri;
+                    BrowserUrlText.Text = args.Uri.Host + args.Uri.PathAndQuery;
+                }
+            }
+        }
+
+        private void InAppBrowserWebView_NavigationCompleted(WebView sender, WebViewNavigationCompletedEventArgs args)
+        {
+            BrowserProgressBar.Visibility = Visibility.Collapsed;
+        }
+
+        private void InAppBrowserWebView_NewWindowRequested(WebView sender, WebViewNewWindowRequestedEventArgs args)
+        {
+            if (args != null && args.Uri != null)
+            {
+                args.Handled = true;
+                OpenInAppBrowser(args.Uri);
+            }
+        }
+
+        private static bool IsImageAttachment(EmailAttachmentItem att)
+        {
+            if (att == null) return false;
+            if (!string.IsNullOrEmpty(att.MimeType) && att.MimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) return true;
+            string ext = (Path.GetExtension(att.FileName ?? string.Empty) ?? string.Empty).ToLowerInvariant();
+            return ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".gif" || ext == ".bmp" || ext == ".webp";
+        }
+
+        private async Task OpenInAppImageViewerAsync(EmailAttachmentItem att, byte[] data)
+        {
+            _currentImageViewerAtt = att;
+            _currentImageViewerBytes = data;
+            ImageViewerTitleText.Text = string.IsNullOrWhiteSpace(att.FileName) ? "Image" : att.FileName;
+            try
+            {
+                using (InMemoryRandomAccessStream ms = new InMemoryRandomAccessStream())
+                {
+                    await ms.WriteAsync(data.AsBuffer());
+                    ms.Seek(0);
+                    BitmapImage bmp = new BitmapImage();
+                    await bmp.SetSourceAsync(ms);
+                    ImageViewerImg.Source = bmp;
+                }
+                ImageViewerScroll.ChangeView(0, 0, 1.0f, true);
+                ImageViewerOverlay.Visibility = Visibility.Visible;
+                ShowStatus("Viewing " + ImageViewerTitleText.Text + " (pinch to zoom).", false);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not preview image in-app: " + ex.Message, false);
+            }
+        }
+
+        private void CloseImageViewer()
+        {
+            ImageViewerOverlay.Visibility = Visibility.Collapsed;
+            ImageViewerImg.Source = null;
+            _currentImageViewerAtt = null;
+            _currentImageViewerBytes = null;
+        }
+
+        private void ImageViewerCloseBtn_Click(object sender, RoutedEventArgs e)
+        {
+            CloseImageViewer();
+        }
+
+        private async void ImageViewerSaveBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentImageViewerAtt == null || _currentImageViewerBytes == null) return;
+            try
+            {
+                FileSavePicker picker = new FileSavePicker();
+                picker.SuggestedStartLocation = PickerLocationId.PicturesLibrary;
+                picker.SuggestedFileName = Path.GetFileNameWithoutExtension(_currentImageViewerAtt.FileName);
+                string ext = Path.GetExtension(_currentImageViewerAtt.FileName);
+                if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
+                picker.FileTypeChoices.Add("Image (" + ext + ")", new List<string> { ext });
+                StorageFile target = await picker.PickSaveFileAsync();
+                if (target != null)
+                {
+                    await FileIO.WriteBytesAsync(target, _currentImageViewerBytes);
+                    ShowStatus("Saved " + target.Name + ".", false);
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Save error: " + ex.Message, false);
+            }
+        }
+
+        private async void ImageViewerExternalBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentImageViewerAtt == null || _currentImageViewerBytes == null) return;
+            try
+            {
+                string safeName = string.IsNullOrWhiteSpace(_currentImageViewerAtt.FileName) ? "image.jpg" : _currentImageViewerAtt.FileName;
+                StorageFile tmp = await ApplicationData.Current.TemporaryFolder.CreateFileAsync(safeName, CreationCollisionOption.ReplaceExisting);
+                await FileIO.WriteBytesAsync(tmp, _currentImageViewerBytes);
+                await Launcher.LaunchFileAsync(tmp);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("External open error: " + ex.Message, false);
+            }
+        }
+
+        private void HandleMailtoUri(string mailto)
+        {
+            string s = mailto.Substring(7);
+            string to = s;
+            string subj = string.Empty;
+            string body = string.Empty;
+            int qIdx = s.IndexOf('?');
+            if (qIdx >= 0)
+            {
+                to = Uri.UnescapeDataString(s.Substring(0, qIdx));
+                string qs = s.Substring(qIdx + 1);
+                string[] pairs = qs.Split('&');
+                for (int i = 0; i < pairs.Length; i++)
+                {
+                    int eq = pairs[i].IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = pairs[i].Substring(0, eq).ToLowerInvariant();
+                    string v = Uri.UnescapeDataString(pairs[i].Substring(eq + 1));
+                    if (k == "subject") subj = v;
+                    else if (k == "body") body = v;
+                }
+            }
+            else
+            {
+                to = Uri.UnescapeDataString(to);
+            }
+            ReaderOverlay.Visibility = Visibility.Collapsed;
+            OpenCompose(to, string.Empty, subj, body);
+        }
 
         private void RenderReaderAttachments(MailMessageItem msg)
         {
             ReaderAttachmentsPanel.Children.Clear();
-            if (msg == null || msg.Attachments == null || msg.Attachments.Count == 0)
+            List<EmailAttachmentItem> visibleAtts = (msg != null && msg.Attachments != null)
+                ? msg.Attachments.Where(a => a != null && !a.IsInline).ToList()
+                : new List<EmailAttachmentItem>();
+            if (visibleAtts.Count == 0)
             {
                 ReaderAttachmentsBorder.Visibility = Visibility.Collapsed;
                 return;
             }
             ReaderAttachmentsBorder.Visibility = Visibility.Visible;
-            for (int i = 0; i < msg.Attachments.Count; i++)
+            for (int i = 0; i < visibleAtts.Count; i++)
             {
-                EmailAttachmentItem att = msg.Attachments[i];
+                EmailAttachmentItem att = visibleAtts[i];
                 Grid g = new Grid { Margin = new Thickness(0, 2, 0, 2) };
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1268,6 +1766,10 @@ namespace MetroWorkspaceW10M
                         ShowStatus("Save cancelled.", false);
                     }
                 }
+                else if (IsImageAttachment(att))
+                {
+                    await OpenInAppImageViewerAsync(att, data);
+                }
                 else
                 {
                     string safeName = string.IsNullOrWhiteSpace(att.FileName) ? "attachment.bin" : att.FileName;
@@ -1292,20 +1794,16 @@ namespace MetroWorkspaceW10M
 
         private void ReaderHtmlToggleBtn_Click(object sender, RoutedEventArgs e)
         {
-            if (_currentMessage == null || string.IsNullOrWhiteSpace(_currentMessage.BodyHtml)) return;
+            if (_currentMessage == null) return;
             _readerHtmlMode = !_readerHtmlMode;
             if (_readerHtmlMode)
             {
-                string bg = _palette.IsLight ? "#ffffff" : "#000000";
-                string fg = _palette.IsLight ? "#111111" : "#eeeeee";
-                string html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'/><style>body{background:" + bg + ";color:" + fg + ";font-family:Segoe UI,sans-serif;padding:8px;word-wrap:break-word;}img{max-width:100%;height:auto;}a{color:#00ABA9;}</style></head><body>" + _currentMessage.BodyHtml + "</body></html>";
-                ReaderWebView.NavigateToString(html);
-                ReaderPlainScroll.Visibility = Visibility.Collapsed;
-                ReaderWebView.Visibility = Visibility.Visible;
+                RenderReaderBodyHtml(_currentMessage);
                 ReaderHtmlToggleBtn.Content = "TEXT";
             }
             else
             {
+                ReaderRemoteImgBar.Visibility = Visibility.Collapsed;
                 ReaderPlainScroll.Visibility = Visibility.Visible;
                 ReaderWebView.Visibility = Visibility.Collapsed;
                 ReaderHtmlToggleBtn.Content = "HTML";

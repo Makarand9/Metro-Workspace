@@ -1398,6 +1398,7 @@ namespace MetroWorkspaceW10M.Services
                         else if (string.Equals(name, "To", StringComparison.OrdinalIgnoreCase)) msg.To = val;
                         else if (string.Equals(name, "Cc", StringComparison.OrdinalIgnoreCase)) msg.Cc = val;
                         else if (string.Equals(name, "Subject", StringComparison.OrdinalIgnoreCase)) msg.Subject = string.IsNullOrWhiteSpace(val) ? "(No subject)" : val;
+                        else if (string.Equals(name, "List-Unsubscribe", StringComparison.OrdinalIgnoreCase)) msg.ListUnsubscribe = val;
                     }
                 }
 
@@ -1408,7 +1409,9 @@ namespace MetroWorkspaceW10M.Services
                 msg.BodyText = !string.IsNullOrEmpty(plain) ? plain : msg.Snippet;
                 msg.BodyHtml = html;
                 msg.Attachments = atts;
-                msg.HasAttachments = (atts.Count > 0);
+                bool hasNonInline = false;
+                for (int k = 0; k < atts.Count; k++) { if (!atts[k].IsInline) { hasNonInline = true; break; } }
+                msg.HasAttachments = hasNonInline;
             }
             return msg;
         }
@@ -1417,34 +1420,77 @@ namespace MetroWorkspaceW10M.Services
         {
             string mimeType = GetStr(part, "mimeType", string.Empty);
             string filename = GetStr(part, "filename", string.Empty);
+            string contentId = string.Empty;
+            bool isInline = false;
+
+            if (part.ContainsKey("headers") && part["headers"].ValueType == JsonValueType.Array)
+            {
+                JsonArray ph = part["headers"].GetArray();
+                for (int i = 0; i < ph.Count; i++)
+                {
+                    if (ph[i].ValueType != JsonValueType.Object) continue;
+                    JsonObject h = ph[i].GetObject();
+                    string hn = GetStr(h, "name", string.Empty);
+                    string hv = GetStr(h, "value", string.Empty);
+                    if (string.Equals(hn, "Content-ID", StringComparison.OrdinalIgnoreCase))
+                    {
+                        contentId = hv.Trim().Trim('<', '>').Trim();
+                    }
+                    else if (string.Equals(hn, "Content-Disposition", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (hv.IndexOf("inline", StringComparison.OrdinalIgnoreCase) >= 0) isInline = true;
+                    }
+                }
+            }
+            if (!string.IsNullOrEmpty(contentId)) isInline = true;
 
             if (part.ContainsKey("body") && part["body"].ValueType == JsonValueType.Object)
             {
                 JsonObject bodyObj = part["body"].GetObject();
                 string attId = GetStr(bodyObj, "attachmentId", string.Empty);
                 int attSize = GetInt(bodyObj, "size", 0);
-                if (!string.IsNullOrEmpty(filename) && !string.IsNullOrEmpty(attId))
+                string data = GetStr(bodyObj, "data", string.Empty);
+
+                bool isImagePart = mimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+                if (!string.IsNullOrEmpty(attId) && (!string.IsNullOrEmpty(filename) || !string.IsNullOrEmpty(contentId) || isImagePart))
                 {
                     attachments.Add(new EmailAttachmentItem
                     {
                         AttachmentId = attId,
-                        FileName = filename,
+                        FileName = string.IsNullOrEmpty(filename) ? (string.IsNullOrEmpty(contentId) ? "inline_image" : contentId) : filename,
                         MimeType = string.IsNullOrEmpty(mimeType) ? "application/octet-stream" : mimeType,
-                        SizeBytes = attSize
+                        SizeBytes = attSize,
+                        ContentId = contentId,
+                        IsInline = isInline
                     });
                 }
+                else if (!string.IsNullOrEmpty(data) && isImagePart && !string.IsNullOrEmpty(contentId))
+                {
+                    byte[] rawImg = DecodeBase64UrlBytes(data);
+                    if (rawImg != null && rawImg.Length > 0)
+                    {
+                        attachments.Add(new EmailAttachmentItem
+                        {
+                            AttachmentId = string.Empty,
+                            FileName = string.IsNullOrEmpty(filename) ? contentId : filename,
+                            MimeType = mimeType,
+                            SizeBytes = rawImg.Length,
+                            ContentId = contentId,
+                            IsInline = true,
+                            InlineData = rawImg
+                        });
+                    }
+                }
 
-                string data = GetStr(bodyObj, "data", string.Empty);
                 if (!string.IsNullOrEmpty(data))
                 {
-                    string decoded = DecodeBase64Url(data);
                     if (mimeType.StartsWith("text/plain", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(plain))
                     {
-                        plain = decoded;
+                        plain = DecodeBase64Url(data);
                     }
                     else if (mimeType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(html))
                     {
-                        html = decoded;
+                        html = DecodeBase64Url(data);
                     }
                 }
             }
