@@ -1337,7 +1337,7 @@ namespace MetroWorkspaceW10M
             }
             if (!string.IsNullOrWhiteSpace(msg.BodyHtml))
             {
-                Match m = Regex.Match(msg.BodyHtml, "<a[^>]+href=["'](https?://[^"']+)["'][^>]*>[^<]*unsubscribe[^<]*</a>", RegexOptions.IgnoreCase);
+                Match m = Regex.Match(msg.BodyHtml, "<a[^>]+href=[\"'](https?://[^\"']+)[\"'][^>]*>[^<]*unsubscribe[^<]*</a>", RegexOptions.IgnoreCase);
                 if (m.Success) return System.Net.WebUtility.HtmlDecode(m.Groups[1].Value.Trim());
             }
             return string.Empty;
@@ -1360,11 +1360,11 @@ namespace MetroWorkspaceW10M
                 bodyContent = ConvertPlainTextToClickableHtml(plain);
             }
 
-            bool hasRemoteImgs = Regex.IsMatch(bodyContent, "<img\b[^>]*\bsrc\s*=\s*["']?https?://", RegexOptions.IgnoreCase);
+            bool hasRemoteImgs = Regex.IsMatch(bodyContent, "<img\\b[^>]*\\bsrc\\s*=\\s*[\"']?https?://", RegexOptions.IgnoreCase);
             if (hasRemoteImgs && !_readerAllowRemoteImages)
             {
                 ReaderRemoteImgBar.Visibility = Visibility.Visible;
-                bodyContent = Regex.Replace(bodyContent, "(<img\b[^>]*?)\bsrc\s*=\s*(["']?https?://[^"'\s>]+["']?)", "$1data-blocked-src=$2", RegexOptions.IgnoreCase);
+                bodyContent = Regex.Replace(bodyContent, "(<img\\b[^>]*?)\\bsrc\\s*=\\s*([\"']?https?://[^\"'\\s>]+[\"']?)", "$1data-blocked-src=$2", RegexOptions.IgnoreCase);
             }
             else
             {
@@ -1391,10 +1391,10 @@ namespace MetroWorkspaceW10M
         private static string SanitizeEmailHtml(string html)
         {
             if (string.IsNullOrEmpty(html)) return string.Empty;
-            string s = Regex.Replace(html, "<script\b[^>]*>[\s\S]*?</script>", "", RegexOptions.IgnoreCase);
-            s = Regex.Replace(s, "<iframe\b[^>]*>[\s\S]*?</iframe>", "", RegexOptions.IgnoreCase);
-            s = Regex.Replace(s, "<(object|embed|applet)\b[^>]*>[\s\S]*?</\1>", "", RegexOptions.IgnoreCase);
-            s = Regex.Replace(s, "\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)", "", RegexOptions.IgnoreCase);
+            string s = Regex.Replace(html, "<script\\b[^>]*>[\\s\\S]*?</script>", "", RegexOptions.IgnoreCase);
+            s = Regex.Replace(s, "<iframe\\b[^>]*>[\\s\\S]*?</iframe>", "", RegexOptions.IgnoreCase);
+            s = Regex.Replace(s, "<(object|embed|applet)\\b[^>]*>[\\s\\S]*?</\\1>", "", RegexOptions.IgnoreCase);
+            s = Regex.Replace(s, "\\son[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "", RegexOptions.IgnoreCase);
             return s;
         }
 
@@ -1420,9 +1420,9 @@ namespace MetroWorkspaceW10M
         {
             if (string.IsNullOrEmpty(text)) return string.Empty;
             string esc = System.Net.WebUtility.HtmlEncode(text);
-            esc = Regex.Replace(esc, "(https?://[^\s<>"]+)", "<a href="$1">$1</a>", RegexOptions.IgnoreCase);
-            esc = Regex.Replace(esc, "(?<![\w/])(www\.[^\s<>"]+)", "<a href="https://$1">$1</a>", RegexOptions.IgnoreCase);
-            esc = Regex.Replace(esc, "\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b", "<a href="mailto:$1">$1</a>");
+            esc = Regex.Replace(esc, "(https?://[^\\s<>\"]+)", "<a href=\"$1\">$1</a>", RegexOptions.IgnoreCase);
+            esc = Regex.Replace(esc, "(?<![\\w/])(www\\.[^\\s<>\"]+)", "<a href=\"https://$1\">$1</a>", RegexOptions.IgnoreCase);
+            esc = Regex.Replace(esc, "\\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})\\b", "<a href=\"mailto:$1\">$1</a>");
             return "<div style='white-space:pre-wrap;'>" + esc + "</div>";
         }
 

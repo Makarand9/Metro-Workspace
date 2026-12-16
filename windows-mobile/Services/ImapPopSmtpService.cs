@@ -522,7 +522,7 @@ namespace MetroWorkspaceW10M.Services
             string cid = (contentId ?? string.Empty).Trim().Trim('<', '>').Trim();
             string disp = contentDisp ?? string.Empty;
 
-            Match bm = Regex.Match(ct, "boundary\s*=\s*"?([^"\s;]+)"?", RegexOptions.IgnoreCase);
+            Match bm = Regex.Match(ct, "boundary\\s*=\\s*\"?([^\"\\s;]+)\"?", RegexOptions.IgnoreCase);
             if (ct.IndexOf("multipart/", StringComparison.OrdinalIgnoreCase) >= 0 && bm.Success)
             {
                 string boundary = "--" + bm.Groups[1].Value;
@@ -531,23 +531,17 @@ namespace MetroWorkspaceW10M.Services
                 {
                     string part = parts[i];
                     if (part.StartsWith("--")) break;
-                    part = part.TrimStart('', '
-');
-                    int sep = part.IndexOf("
-
-");
+                    part = part.TrimStart('\r', '\n');
+                    int sep = part.IndexOf("\r\n\r\n");
                     int sepLen = 4;
                     if (sep < 0)
                     {
-                        sep = part.IndexOf("
-
-");
+                        sep = part.IndexOf("\n\n");
                         sepLen = 2;
                     }
                     if (sep < 0) continue;
                     string hdrBlock = part.Substring(0, sep);
-                    string partBody = part.Substring(sep + sepLen).TrimEnd('', '
-');
+                    string partBody = part.Substring(sep + sepLen).TrimEnd('\r', '\n');
 
                     string pCt = ExtractHeader(hdrBlock, "Content-Type");
                     string pEnc = ExtractHeader(hdrBlock, "Content-Transfer-Encoding");
@@ -597,7 +591,7 @@ namespace MetroWorkspaceW10M.Services
         private static string ExtractMimeParam(string headerVal, string paramName)
         {
             if (string.IsNullOrEmpty(headerVal)) return string.Empty;
-            Match m = Regex.Match(headerVal, paramName + "\s*=\s*"?([^"\r\n;]+)"?", RegexOptions.IgnoreCase);
+            Match m = Regex.Match(headerVal, paramName + "\\s*=\\s*\"?([^\"\\r\\n;]+)\"?", RegexOptions.IgnoreCase);
             return m.Success ? m.Groups[1].Value.Trim() : string.Empty;
         }
 
@@ -624,7 +618,7 @@ namespace MetroWorkspaceW10M.Services
             {
                 if (enc == "base64")
                 {
-                    string clean = Regex.Replace(data, "\s+", "");
+                    string clean = Regex.Replace(data, "\\s+", "");
                     return Convert.FromBase64String(clean);
                 }
                 return Encoding.UTF8.GetBytes(enc == "quoted-printable" ? DecodeQuotedPrintable(data) : data);
