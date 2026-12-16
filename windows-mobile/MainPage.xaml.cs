@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading.Tasks;
@@ -276,10 +277,18 @@ namespace MetroWorkspaceW10M
             {
                 if (ApiInformation.IsTypePresent("Windows.UI.ViewManagement.StatusBar") && _palette != null)
                 {
-                    StatusBar sb = StatusBar.GetForCurrentView();
-                    sb.BackgroundColor = _palette.IsLight ? Colors.White : Colors.Black;
-                    sb.BackgroundOpacity = 1.0;
-                    sb.ForegroundColor = _palette.IsLight ? Colors.Black : Colors.White;
+                    Type sbType = Type.GetType("Windows.UI.ViewManagement.StatusBar, Windows, ContentType=WindowsRuntime");
+                    if (sbType == null) return;
+                    MethodInfo getView = sbType.GetRuntimeMethod("GetForCurrentView", new Type[0]);
+                    if (getView == null) return;
+                    object sb = getView.Invoke(null, null);
+                    if (sb == null) return;
+                    PropertyInfo bgProp = sbType.GetRuntimeProperty("BackgroundColor");
+                    PropertyInfo opProp = sbType.GetRuntimeProperty("BackgroundOpacity");
+                    PropertyInfo fgProp = sbType.GetRuntimeProperty("ForegroundColor");
+                    if (bgProp != null) bgProp.SetValue(sb, _palette.IsLight ? Colors.White : Colors.Black);
+                    if (opProp != null) opProp.SetValue(sb, 1.0);
+                    if (fgProp != null) fgProp.SetValue(sb, _palette.IsLight ? Colors.Black : Colors.White);
                 }
             }
             catch { }
