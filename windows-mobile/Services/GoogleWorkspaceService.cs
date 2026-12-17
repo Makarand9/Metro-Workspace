@@ -29,7 +29,7 @@ namespace MetroWorkspaceW10M.Services
         {
             HttpClient c = new HttpClient();
             c.Timeout = TimeSpan.FromSeconds(15);
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.9");
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("MetroWorkspaceW10M/0.0.12.4");
             return c;
         }
 
@@ -129,21 +129,28 @@ namespace MetroWorkspaceW10M.Services
 
         public async Task<bool> EnsureValidTokenAsync(AccountConfig acc, string clientId, string clientSecret)
         {
-            if (acc == null) return false;
+            LastError = string.Empty;
+            if (acc == null) { LastError = "Account is null."; return false; }
             if (!string.IsNullOrEmpty(acc.AccessToken) && acc.TokenExpiryUtcTicks > DateTime.UtcNow.AddMinutes(2).Ticks)
             {
                 return true;
             }
-            if (string.IsNullOrEmpty(acc.RefreshToken) || string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
+            if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
             {
-                return !string.IsNullOrEmpty(acc.AccessToken);
+                LastError = "Google Client ID or Client Secret is missing in Settings -> OAuth Credentials.";
+                return false;
+            }
+            if (string.IsNullOrEmpty(acc.RefreshToken))
+            {
+                LastError = "No refresh token saved — tap RE-AUTH in Settings (or + account) to sign in again.";
+                return false;
             }
 
             try
             {
                 List<KeyValuePair<string, string>> form = new List<KeyValuePair<string, string>>
                 {
-                    new KeyValuePair<string, string>("refresh_token", acc.RefreshToken),
+                    new KeyValuePair<string, string>("refresh_token", acc.RefreshToken.Trim()),
                     new KeyValuePair<string, string>("client_id", clientId.Trim()),
                     new KeyValuePair<string, string>("client_secret", clientSecret.Trim()),
                     new KeyValuePair<string, string>("grant_type", "refresh_token")
@@ -151,20 +158,35 @@ namespace MetroWorkspaceW10M.Services
 
                 using (HttpResponseMessage resp = await _http.PostAsync("https://oauth2.googleapis.com/token", new FormUrlEncodedContent(form)))
                 {
-                    if (!resp.IsSuccessStatusCode) return false;
                     string body = await resp.Content.ReadAsStringAsync();
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        string hint = string.Empty;
+                        if (body.IndexOf("invalid_grant", StringComparison.OrdinalIgnoreCase) >= 0)
+                            hint = " (Refresh token expired/revoked — tap RE-AUTH in Settings to sign in again; publish Google Cloud app to Production to avoid 7-day expiry.)";
+                        else if (body.IndexOf("invalid_client", StringComparison.OrdinalIgnoreCase) >= 0 || body.IndexOf("unauthorized_client", StringComparison.OrdinalIgnoreCase) >= 0)
+                            hint = " (Client ID / Client Secret mismatch — re-check Settings -> OAuth Credentials and tap RE-AUTH.)";
+                        LastError = "HTTP " + (int)resp.StatusCode + ": " + TrimErr(body) + hint;
+                        return false;
+                    }
                     JsonObject jo = JsonObject.Parse(body);
                     string tok = GetStr(jo, "access_token", string.Empty);
+                    string newRef = GetStr(jo, "refresh_token", string.Empty);
                     int exp = GetInt(jo, "expires_in", 3600);
                     if (!string.IsNullOrEmpty(tok))
                     {
                         acc.AccessToken = tok;
+                        if (!string.IsNullOrEmpty(newRef)) acc.RefreshToken = newRef;
                         acc.TokenExpiryUtcTicks = DateTime.UtcNow.AddSeconds(exp).Ticks;
                         return true;
                     }
+                    LastError = "Google returned an empty access token.";
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                LastError = ex.InnerException != null ? (ex.Message + " -> " + ex.InnerException.Message) : ex.Message;
+            }
             return false;
         }
 

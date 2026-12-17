@@ -107,7 +107,7 @@ namespace MetroWorkspaceW10M
             {
                 _storage.Data.Settings.AccentHex = "#00ABA9";
             }
-            Log("[INIT] Metro Workspace v0.0.10.0 (Zero-Wipe Atomic Storage + Lazy UI + Parallel Hub Sync) ready.");
+            Log("[INIT] Metro Workspace v0.0.12.4 (Zero-Wipe Atomic Storage + Lazy UI + Parallel Hub Sync) ready.");
             ApplyTheme();
             PopulateSettingsUi();
             RebuildAccountFilters();
@@ -637,7 +637,8 @@ namespace MetroWorkspaceW10M
                         if (!tokenOk)
                         {
                             errors++;
-                            Log("[ERR] Google OAuth token refresh failed for " + acc.Email);
+                            string reason = string.IsNullOrWhiteSpace(_google.LastError) ? "Unknown OAuth refresh error" : _google.LastError;
+                            Log("[ERR] Google OAuth token refresh failed for " + acc.Email + ": " + reason);
                             continue;
                         }
                         await _storage.SaveAccountsOnlyAsync();
@@ -849,7 +850,7 @@ namespace MetroWorkspaceW10M
             if (accCount == 0)
             {
                 HubStatusHeadline.Text = "No accounts linked yet";
-                HubStatusSub.Text = "Tap OAUTH KEYS to save your Google or Microsoft Entra ID keys, then tap + ADD ACCOUNT to connect Mail, People, Calendar, To Do, OneDrive & OneNote.";
+                HubStatusSub.Text = "Tap OAUTH KEYS to save your Google or Microsoft Entra ID keys, then tap + ADD ACCOUNT to connect Mail, People, Calendar, To Do, Drive Files & Notes.";
             }
             else
             {
@@ -3687,8 +3688,15 @@ namespace MetroWorkspaceW10M
                 Grid.SetColumn(sp, 0);
                 g.Children.Add(sp);
 
-                Button remBtn = new Button { Content = "REMOVE", FontSize = 11, Background = new SolidColorBrush(Color.FromArgb(255, 229, 20, 0)), Foreground = new SolidColorBrush(Colors.White), Padding = new Thickness(8, 5, 8, 5) };
+                StackPanel btnRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
                 AccountConfig captured = acc;
+                if (acc.Provider == "GoogleOAuth" || acc.Provider == "MicrosoftGraph")
+                {
+                    Button reauthBtn = new Button { Content = "RE-AUTH", FontSize = 11, Background = _palette.AccentBrush, Foreground = new SolidColorBrush(Colors.White), Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 6, 0) };
+                    reauthBtn.Click += delegate { OpenAccountWizard(); };
+                    btnRow.Children.Add(reauthBtn);
+                }
+                Button remBtn = new Button { Content = "REMOVE", FontSize = 11, Background = new SolidColorBrush(Color.FromArgb(255, 229, 20, 0)), Foreground = new SolidColorBrush(Colors.White), Padding = new Thickness(8, 5, 8, 5) };
                 remBtn.Click += async delegate
                 {
                     _storage.Data.Accounts.Remove(captured);
@@ -3703,8 +3711,9 @@ namespace MetroWorkspaceW10M
                     RenderAllHubs();
                     ShowStatus("Account removed.", false);
                 };
-                Grid.SetColumn(remBtn, 1);
-                g.Children.Add(remBtn);
+                btnRow.Children.Add(remBtn);
+                Grid.SetColumn(btnRow, 1);
+                g.Children.Add(btnRow);
 
                 b.Child = g;
                 SettingsAccountsList.Children.Add(b);

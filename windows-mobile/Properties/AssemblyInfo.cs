@@ -10,6 +10,6 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 
-[assembly: AssemblyVersion("0.0.12.3")]
-[assembly: AssemblyFileVersion("0.0.12.3")]
+[assembly: AssemblyVersion("0.0.12.4")]
+[assembly: AssemblyFileVersion("0.0.12.4")]
 [assembly: ComVisible(false)]
